@@ -114,6 +114,7 @@ export class SyncCoordinator {
     MailboxClient,
     'pushPending' | 'pullAndDelete'
   > | null = null;
+  private cachedAesKey: { pairingCode: string; key: CryptoKey } | null = null;
   private channelState: WebRTCChannelState = 'idle';
   private mailboxFallbackActive = false;
 
@@ -416,10 +417,14 @@ export class SyncCoordinator {
         return;
       }
 
-      const aesKey = await deriveAesKey(pairing.pairingCode);
+      const aesKey =
+        this.cachedAesKey?.pairingCode === pairing.pairingCode
+          ? this.cachedAesKey.key
+          : await deriveAesKey(pairing.pairingCode);
       if (!this.started || expectedRunId !== this.runId) {
         return;
       }
+      this.cachedAesKey = { pairingCode: pairing.pairingCode, key: aesKey };
 
       this.mailboxClient = this.mailboxFactory({
         supabase: this.supabase,
@@ -652,6 +657,7 @@ export class SyncCoordinator {
    */
   async destroy(): Promise<void> {
     await this.stop();
+    this.cachedAesKey = null;
     this.listeners.clear();
   }
 
@@ -739,6 +745,7 @@ export class SyncCoordinator {
    */
   async unpair(): Promise<void> {
     this.runId += 1;
+    this.cachedAesKey = null;
     await this.teardownSession();
     await setPairing(null, this.db);
 
