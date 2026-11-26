@@ -1,0 +1,1076 @@
+import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import type { MeshNoteDB } from '../db/database';
+import type { NoteRecord, NoteSnapshot, ProtocolLogEntry } from '../types/index';
+import {
+  toFolderWireRecord,
+  toNoteSnapshot,
+  type MailboxSupabaseLike,
+  type SyncLogFn,
+} from './mailboxClient';
+import { mergeIncomingRecords } from './mergeEngine';
+import {
+  CHUNK_SIZE_BYTES,
+  MessageReassembler,
+  diffManifest,
+  encodeMessageChunks,
+  type FolderWireRecord,
+  type NoteSummary,
+  type SyncWireMessage,
+  type WireChunkFrame,
+} from './protocol';
+
+const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+const MAX_PENDING_ICE_CANDIDATES = 128;
+const textEncoder = new TextEncoder();
+
+export interface PeerPresenceInfo {
+  deviceId: string;
+  deviceName: string;
+  joinedAt: number;
+}
+
+export type SignalingBroadcastEvent =
+  | {
+      type: 'sdp-offer';
+      fromDeviceId: string;
+      toDeviceId: string;
+      sdp: RTCSessionDescriptionInit;
+    }
+  | {
+      type: 'sdp-answer';
+      fromDeviceId: string;
+      toDeviceId: string;
+      sdp: RTCSessionDescriptionInit;
+    }
+  | {
+      type: 'ice-candidate';
+      fromDeviceId: string;
+      toDeviceId: string;
+      candidate: RTCIceCandidateInit;
+    }
+  | {
+      type: 'mailbox-notify';
+      fromDeviceId: string;
+      sentAt: number;
+    };
+
+export type SignalingStatus =
+  | 'SUBSCRIBED'
+  | 'CHANNEL_ERROR'
+  | 'TIMED_OUT'
+  | 'CLOSED';
+
+export interface SignalingHandlers {
+  onPeersChanged?: (peers: PeerPresenceInfo[]) => void;
+  onSignal?: (event: SignalingBroadcastEvent) => void;
+  onStatus?: (status: SignalingStatus, err?: Error) => void;
+}
+
+export interface SignalingTransport {
+  connect(handlers: SignalingHandlers): Promise<void>;
+  sendSignal(event: SignalingBroadcastEvent): Promise<void>;
+  destroy(): Promise<void>;
+}
+
+/**
+ * Lexicographical glare prevention rule: the peer with smaller deviceId
+ * acts as WebRTC Offerer and creates the DataChannel.
+ */
+export function isLexicographicalOfferer(
+  localDeviceId: string,
+  remoteDeviceId: string
+): boolean {
+  return localDeviceId < remoteDeviceId;
+}
+
+/**
+ * Builds WebRTC ICE server list from default Google STUN servers plus optional
+ * VITE_TURN_URL / VITE_TURN_USERNAME / VITE_TURN_CREDENTIAL environment vars.
+ */
+export function buildIceServers(
+  env: Record<string, string | undefined> = import.meta.env
+): RTCIceServer[] {
+  const servers: RTCIceServer[] = [...DEFAULT_STUN_SERVERS];
+  const turnUrl = typeof env.VITE_TURN_URL === 'string' ? env.VITE_TURN_URL.trim() : '';
+
+  if (turnUrl) {
+    const turnServer: RTCIceServer = { urls: turnUrl };
+    const username =
+      typeof env.VITE_TURN_USERNAME === 'string'
+        ? env.VITE_TURN_USERNAME.trim()
+        : '';
+    const credential =
+      typeof env.VITE_TURN_CREDENTIAL === 'string'
+        ? env.VITE_TURN_CREDENTIAL.trim()
+        : '';
+
+    if (username) {
+      turnServer.username = username;
+    }
+    if (credential) {
+      turnServer.credential = credential;
+    }
+    servers.push(turnServer);
+  }
+
+  return servers;
+}
+
+/**
+ * Supabase Realtime channel transport implementing Presence + Broadcast signaling.
+ */
+export class SupabaseSignalingTransport implements SignalingTransport {
+  private readonly supabase: SupabaseClient;
+  private readonly roomHash: string;
+  private readonly localPresence: PeerPresenceInfo;
+  private channel: RealtimeChannel | null = null;
+  private handlers: SignalingHandlers = {};
+  private destroyed = false;
+
+  constructor(deps: {
+    supabase: SupabaseClient | MailboxSupabaseLike;
+    roomHash: string;
+    localPresence: PeerPresenceInfo;
+  }) {
+    this.supabase = deps.supabase as SupabaseClient;
+    this.roomHash = deps.roomHash;
+    this.localPresence = deps.localPresence;
+  }
+
+  private emitRemotePeers(): void {
+    if (this.destroyed || !this.channel) {
+      return;
+    }
+    const state = this.channel.presenceState<PeerPresenceInfo>();
+    const byId = new Map<string, PeerPresenceInfo>();
+
+    for (const entries of Object.values(state)) {
+      if (!Array.isArray(entries)) {
+        continue;
+      }
+      for (const entry of entries) {
+        if (
+          !entry ||
+          typeof entry.deviceId !== 'string' ||
+          entry.deviceId === this.localPresence.deviceId
+        ) {
+          continue;
+        }
+        const existing = byId.get(entry.deviceId);
+        if (!existing || entry.joinedAt >= existing.joinedAt) {
+          byId.set(entry.deviceId, {
+            deviceId: entry.deviceId,
+            deviceName: entry.deviceName || 'Thiết bị khác',
+            joinedAt: typeof entry.joinedAt === 'number' ? entry.joinedAt : 0,
+          });
+        }
+      }
+    }
+
+    const peers = Array.from(byId.values()).sort((a, b) =>
+      a.deviceId.localeCompare(b.deviceId)
+    );
+    this.handlers.onPeersChanged?.(peers);
+  }
+
+  async connect(handlers: SignalingHandlers): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+    this.handlers = handlers;
+
+    const channel = this.supabase.channel(`signaling:${this.roomHash}`, {
+      config: {
+        presence: { key: this.localPresence.deviceId, enabled: true },
+        broadcast: { self: false },
+      },
+    });
+    this.channel = channel;
+
+    channel
+      .on('presence', { event: 'sync' }, () => this.emitRemotePeers())
+      .on('presence', { event: 'join' }, () => this.emitRemotePeers())
+      .on('presence', { event: 'leave' }, () => this.emitRemotePeers());
+
+    const broadcastTypes: SignalingBroadcastEvent['type'][] = [
+      'sdp-offer',
+      'sdp-answer',
+      'ice-candidate',
+      'mailbox-notify',
+    ];
+    for (const eventType of broadcastTypes) {
+      channel.on('broadcast', { event: eventType }, (msg) => {
+        if (this.destroyed) {
+          return;
+        }
+        const payload = msg?.payload as SignalingBroadcastEvent | undefined;
+        if (payload && typeof payload === 'object') {
+          this.handlers.onSignal?.(payload);
+        }
+      });
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const settleResolve = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const settleReject = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+
+      channel.subscribe((status, err) => {
+        if (this.destroyed) {
+          settleResolve();
+          return;
+        }
+
+        const mappedStatus = status as SignalingStatus;
+        this.handlers.onStatus?.(mappedStatus, err);
+
+        if (status === 'SUBSCRIBED') {
+          void channel
+            .track(this.localPresence)
+            .then(() => {
+              this.emitRemotePeers();
+              settleResolve();
+            })
+            .catch((trackErr) => {
+              settleReject(
+                trackErr instanceof Error
+                  ? trackErr
+                  : new Error(String(trackErr))
+              );
+            });
+          return;
+        }
+
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          settleReject(
+            err ?? new Error(`Supabase Realtime signaling failed: ${status}`)
+          );
+        }
+      });
+    });
+  }
+
+  async sendSignal(event: SignalingBroadcastEvent): Promise<void> {
+    if (this.destroyed || !this.channel) {
+      return;
+    }
+    await this.channel.send({
+      type: 'broadcast',
+      event: event.type,
+      payload: event,
+    });
+  }
+
+  async destroy(): Promise<void> {
+    this.destroyed = true;
+    this.handlers = {};
+    const ch = this.channel;
+    this.channel = null;
+    if (!ch) {
+      return;
+    }
+    try {
+      await ch.untrack();
+    } catch {
+      // Ignore cleanup errors when channel already closed
+    }
+    try {
+      await this.supabase.removeChannel(ch);
+    } catch {
+      try {
+        await ch.unsubscribe();
+      } catch {
+        // Ignore
+      }
+    }
+  }
+}
+
+export type WebRTCChannelState = 'idle' | 'connecting' | 'open' | 'closed';
+
+export interface WebRTCManagerDeps {
+  db: MeshNoteDB;
+  deviceId: string;
+  deviceName: string;
+  transport: SignalingTransport;
+  iceServers?: RTCIceServer[];
+  peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
+  log: SyncLogFn;
+  onPeerPresenceChange?: (
+    peerOnline: boolean,
+    peer: PeerPresenceInfo | null
+  ) => void;
+  onChannelStateChange?: (state: WebRTCChannelState) => void;
+  onDataSynced?: (result: {
+    appliedNoteIds: string[];
+    newConflictIds: string[];
+    bytesTransferred: number;
+  }) => void;
+  onMailboxNotify?: (fromDeviceId: string) => void;
+}
+
+function toNoteSummary(note: NoteRecord): NoteSummary {
+  return {
+    id: note.id,
+    updatedAt: note.updatedAt,
+    contentHash: note.contentHash,
+    baseHash: note.baseHash,
+    ancestorHashes: [...note.ancestorHashes],
+    deletedAt: note.deletedAt,
+  };
+}
+
+/**
+ * Manages RTCPeerConnection handshake, glare avoidance, ordered DataChannel
+ * `"meshnote-sync"`, 16 KB chunking/reassembly, and the 4-step sync protocol.
+ */
+export class WebRTCManager {
+  private readonly db: MeshNoteDB;
+  private readonly deviceId: string;
+  private readonly deviceName: string;
+  private readonly transport: SignalingTransport;
+  private readonly iceServers: RTCIceServer[];
+  private readonly peerConnectionFactory: (
+    config: RTCConfiguration
+  ) => RTCPeerConnection;
+  private readonly log: SyncLogFn;
+  private readonly onPeerPresenceChange?: WebRTCManagerDeps['onPeerPresenceChange'];
+  private readonly onChannelStateChange?: WebRTCManagerDeps['onChannelStateChange'];
+  private readonly onDataSynced?: WebRTCManagerDeps['onDataSynced'];
+  private readonly onMailboxNotify?: WebRTCManagerDeps['onMailboxNotify'];
+
+  private pc: RTCPeerConnection | null = null;
+  private dc: RTCDataChannel | null = null;
+  private reassembler = new MessageReassembler();
+  private activePeer: PeerPresenceInfo | null = null;
+  private peerSynthetic = false;
+  private _isOfferer = false;
+  private _channelState: WebRTCChannelState = 'idle';
+  private pendingIceCandidates: RTCIceCandidateInit[] = [];
+  private sentFolderVersions = new Map<string, number>();
+  private destroyed = false;
+
+  constructor(deps: WebRTCManagerDeps) {
+    this.db = deps.db;
+    this.deviceId = deps.deviceId;
+    this.deviceName = deps.deviceName;
+    this.transport = deps.transport;
+    this.iceServers = deps.iceServers ?? buildIceServers();
+    this.peerConnectionFactory =
+      deps.peerConnectionFactory ??
+      ((config) => new globalThis.RTCPeerConnection(config));
+    this.log = deps.log;
+    this.onPeerPresenceChange = deps.onPeerPresenceChange;
+    this.onChannelStateChange = deps.onChannelStateChange;
+    this.onDataSynced = deps.onDataSynced;
+    this.onMailboxNotify = deps.onMailboxNotify;
+  }
+
+  get isOfferer(): boolean {
+    return this._isOfferer;
+  }
+
+  get channelState(): WebRTCChannelState {
+    return this._channelState;
+  }
+
+  get activePeerInfo(): PeerPresenceInfo | null {
+    return this.activePeer;
+  }
+
+  private setChannelState(next: WebRTCChannelState): void {
+    if (this._channelState === next) {
+      return;
+    }
+    this._channelState = next;
+    if (!this.destroyed) {
+      this.onChannelStateChange?.(next);
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+    await this.transport.connect({
+      onPeersChanged: (peers) => this.handlePeersChanged(peers),
+      onSignal: (event) => {
+        void this.handleSignal(event).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.log('warn', 'SIGNALING', `Lỗi xử lý tín hiệu WebRTC: ${msg}`);
+        });
+      },
+      onStatus: (status, err) => {
+        if (this.destroyed) return;
+        const level: ProtocolLogEntry['level'] =
+          status === 'SUBSCRIBED' ? 'info' : 'warn';
+        const detail = err ? ` (${err.message})` : '';
+        this.log(level, 'SIGNALING', `Trạng thái Realtime: ${status}${detail}`);
+      },
+    });
+  }
+
+  private handlePeersChanged(peers: PeerPresenceInfo[]): void {
+    if (this.destroyed) {
+      return;
+    }
+
+    const sortedPeers = [...peers].sort((a, b) =>
+      a.deviceId.localeCompare(b.deviceId)
+    );
+    const chosenPeer =
+      (this.activePeer &&
+        sortedPeers.find((p) => p.deviceId === this.activePeer?.deviceId)) ??
+      sortedPeers[0] ??
+      null;
+
+    if (!chosenPeer) {
+      if (this.activePeer) {
+        this.log(
+          'info',
+          'PRESENCE',
+          `Thiết bị "${this.activePeer.deviceName}" đã rời phòng.`
+        );
+        this.activePeer = null;
+        this.peerSynthetic = false;
+        this._isOfferer = false;
+        this.closePeerConnection();
+        this.setChannelState('idle');
+        this.onPeerPresenceChange?.(false, null);
+      }
+      return;
+    }
+
+    if (
+      this.peerSynthetic &&
+      this.activePeer &&
+      this.activePeer.deviceId === chosenPeer.deviceId
+    ) {
+      this.activePeer = chosenPeer;
+      this.peerSynthetic = false;
+      this._isOfferer = isLexicographicalOfferer(
+        this.deviceId,
+        chosenPeer.deviceId
+      );
+      this.onPeerPresenceChange?.(true, chosenPeer);
+      return;
+    }
+
+    const isNewPeerSession =
+      !this.activePeer ||
+      this.activePeer.deviceId !== chosenPeer.deviceId ||
+      this.activePeer.joinedAt !== chosenPeer.joinedAt;
+    this.activePeer = chosenPeer;
+    this.peerSynthetic = false;
+    this._isOfferer = isLexicographicalOfferer(
+      this.deviceId,
+      chosenPeer.deviceId
+    );
+
+    if (isNewPeerSession) {
+      this.closePeerConnection();
+      this.log(
+        'info',
+        'PRESENCE',
+        `Phát hiện peer "${chosenPeer.deviceName}" (${chosenPeer.deviceId.slice(0, 8)}…) — vai trò: ${this._isOfferer ? 'Offerer' : 'Answerer'}.`
+      );
+      this.onPeerPresenceChange?.(true, chosenPeer);
+      void this.initiateConnection(chosenPeer);
+    }
+  }
+
+  private ensurePeerConnection(remotePeerId: string): RTCPeerConnection | null {
+    if (this.destroyed) {
+      return null;
+    }
+    if (this.pc) {
+      return this.pc;
+    }
+
+    let pc: RTCPeerConnection;
+    try {
+      pc = this.peerConnectionFactory({ iceServers: this.iceServers });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'WEBRTC', `Không thể khởi tạo RTCPeerConnection: ${msg}`);
+      return null;
+    }
+
+    this.pc = pc;
+    this.setChannelState('connecting');
+
+    pc.onicecandidate = (event) => {
+      if (this.destroyed || !event.candidate) {
+        return;
+      }
+      const candidateInit =
+        typeof event.candidate.toJSON === 'function'
+          ? event.candidate.toJSON()
+          : (event.candidate as unknown as RTCIceCandidateInit);
+      this.log('webrtc', 'ICE', 'Thu thập và gửi ICE candidate.');
+      void this.transport
+        .sendSignal({
+          type: 'ice-candidate',
+          fromDeviceId: this.deviceId,
+          toDeviceId: remotePeerId,
+          candidate: candidateInit,
+        })
+        .catch(() => undefined);
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (this.destroyed || !this.pc) {
+        return;
+      }
+      const state = this.pc.iceConnectionState;
+      this.log('webrtc', 'ICE', `ICE connection state: ${state}`);
+      if (state === 'failed' || state === 'closed') {
+        this.setChannelState('closed');
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (this.destroyed || !this.pc) {
+        return;
+      }
+      const state = this.pc.connectionState;
+      if (state === 'failed' || state === 'closed') {
+        this.log('warn', 'WEBRTC', `PeerConnection state: ${state}`);
+        this.setChannelState('closed');
+      }
+    };
+
+    pc.ondatachannel = (event) => {
+      if (this.destroyed || !event.channel) {
+        return;
+      }
+      this.setupDataChannel(event.channel);
+    };
+
+    return pc;
+  }
+
+  private async initiateConnection(peer: PeerPresenceInfo): Promise<void> {
+    const pc = this.ensurePeerConnection(peer.deviceId);
+    if (!pc || !this._isOfferer || this.destroyed) {
+      return;
+    }
+
+    try {
+      const dc = pc.createDataChannel('meshnote-sync', { ordered: true });
+      this.setupDataChannel(dc);
+
+      const offer = await pc.createOffer();
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
+      await pc.setLocalDescription(offer);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
+
+      this.log('webrtc', 'SDP', 'Tạo và gửi SDP Offer.');
+      await this.transport.sendSignal({
+        type: 'sdp-offer',
+        fromDeviceId: this.deviceId,
+        toDeviceId: peer.deviceId,
+        sdp: pc.localDescription ?? offer,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'SDP', `Lỗi tạo SDP Offer: ${msg}`);
+    }
+  }
+
+  private setupDataChannel(channel: RTCDataChannel): void {
+    this.dc = channel;
+    this.reassembler = new MessageReassembler();
+    let opened = false;
+
+    const handleOpen = () => {
+      if (opened || this.destroyed || this.dc !== channel) {
+        return;
+      }
+      opened = true;
+      this.log(
+        'webrtc',
+        'DATACHANNEL',
+        `Kênh "${channel.label}" đã mở (ordered=${String(channel.ordered)}).`
+      );
+      this.setChannelState('open');
+      void this.sendManifest().catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log('warn', 'SYNC', `Lỗi gửi SYNC_MANIFEST ban đầu: ${msg}`);
+      });
+    };
+
+    channel.onopen = handleOpen;
+
+    channel.onclose = () => {
+      if (this.destroyed || this.dc !== channel) {
+        return;
+      }
+      this.log('webrtc', 'DATACHANNEL', 'Kênh dữ liệu WebRTC đã đóng.');
+      this.setChannelState('closed');
+    };
+
+    channel.onerror = () => {
+      if (this.destroyed || this.dc !== channel) {
+        return;
+      }
+      this.log('warn', 'DATACHANNEL', 'Kênh dữ liệu WebRTC gặp sự cố.');
+    };
+
+    channel.onmessage = (event) => {
+      if (this.destroyed || this.dc !== channel) {
+        return;
+      }
+      void this.handleIncomingChunk(event.data).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.log('warn', 'SYNC', `Lỗi xử lý gói tin DataChannel: ${msg}`);
+      });
+    };
+
+    if (channel.readyState === 'open') {
+      handleOpen();
+    }
+  }
+
+  private async handleSignal(event: SignalingBroadcastEvent): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+
+    if (event.type === 'mailbox-notify') {
+      if (event.fromDeviceId !== this.deviceId) {
+        this.log(
+          'mailbox',
+          'MAILBOX',
+          'Nhận thông báo broadcast có gói tin mới trong hộp thư E2EE.'
+        );
+        this.onMailboxNotify?.(event.fromDeviceId);
+      }
+      return;
+    }
+
+    if (
+      event.toDeviceId !== this.deviceId ||
+      event.fromDeviceId === this.deviceId
+    ) {
+      return;
+    }
+
+    if (event.type === 'sdp-offer') {
+      if (isLexicographicalOfferer(this.deviceId, event.fromDeviceId)) {
+        this.log(
+          'warn',
+          'SDP',
+          'Bỏ qua SDP Offer đến vì thiết bị này giữ vai trò Offerer (glare rule).'
+        );
+        return;
+      }
+
+      if (!this.activePeer) {
+        this.activePeer = {
+          deviceId: event.fromDeviceId,
+          deviceName: 'Peer',
+          joinedAt: -1,
+        };
+        this.peerSynthetic = true;
+        this._isOfferer = false;
+      }
+
+      const pc = this.ensurePeerConnection(event.fromDeviceId);
+      if (!pc) {
+        return;
+      }
+
+      const remoteDesc =
+        typeof globalThis.RTCSessionDescription !== 'undefined'
+          ? new globalThis.RTCSessionDescription(event.sdp)
+          : (event.sdp as RTCSessionDescription);
+
+      await pc.setRemoteDescription(remoteDesc);
+      await this.flushPendingIceCandidates(pc);
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      this.log('webrtc', 'SDP', 'Nhận SDP Offer và gửi SDP Answer.');
+
+      await this.transport.sendSignal({
+        type: 'sdp-answer',
+        fromDeviceId: this.deviceId,
+        toDeviceId: event.fromDeviceId,
+        sdp: pc.localDescription ?? answer,
+      });
+      return;
+    }
+
+    if (event.type === 'sdp-answer') {
+      if (!this._isOfferer || !this.pc) {
+        return;
+      }
+      const remoteDesc =
+        typeof globalThis.RTCSessionDescription !== 'undefined'
+          ? new globalThis.RTCSessionDescription(event.sdp)
+          : (event.sdp as RTCSessionDescription);
+
+      await this.pc.setRemoteDescription(remoteDesc);
+      await this.flushPendingIceCandidates(this.pc);
+      this.log('webrtc', 'SDP', 'Đã nhận SDP Answer từ peer.');
+      return;
+    }
+
+    if (event.type === 'ice-candidate') {
+      if (!this.pc || !this.pc.remoteDescription) {
+        if (this.pendingIceCandidates.length < MAX_PENDING_ICE_CANDIDATES) {
+          this.pendingIceCandidates.push(event.candidate);
+        }
+        return;
+      }
+      await this.addIceCandidate(this.pc, event.candidate);
+      this.log('webrtc', 'ICE', 'Đã áp dụng ICE candidate từ peer.');
+    }
+  }
+
+  private async addIceCandidate(
+    pc: RTCPeerConnection,
+    candidateInit: RTCIceCandidateInit
+  ): Promise<void> {
+    const candidate =
+      typeof globalThis.RTCIceCandidate !== 'undefined'
+        ? new globalThis.RTCIceCandidate(candidateInit)
+        : (candidateInit as RTCIceCandidate);
+    await pc.addIceCandidate(candidate);
+  }
+
+  private async flushPendingIceCandidates(pc: RTCPeerConnection): Promise<void> {
+    const queued = this.pendingIceCandidates.splice(0);
+    for (const candidate of queued) {
+      await this.addIceCandidate(pc, candidate);
+    }
+  }
+
+  private async handleIncomingChunk(raw: unknown): Promise<void> {
+    if (typeof raw !== 'string') {
+      return;
+    }
+    const frame = JSON.parse(raw) as WireChunkFrame;
+    const msg = this.reassembler.push(frame);
+    if (!msg) {
+      return;
+    }
+    const bytesReceived = textEncoder.encode(JSON.stringify(msg)).length;
+    await this.handleSyncMessage(msg, bytesReceived);
+  }
+
+  private async handleSyncMessage(
+    msg: SyncWireMessage,
+    bytesReceived: number
+  ): Promise<void> {
+    switch (msg.type) {
+      case 'SYNC_MANIFEST': {
+        this.log(
+          'webrtc',
+          'SYNC',
+          `Nhận SYNC_MANIFEST (${msg.notes.length} ghi chú, ${msg.folders.length} thư mục).`
+        );
+
+        // Merge folder metadata immediately via LWW
+        if (msg.folders.length > 0) {
+          await mergeIncomingRecords(this.db, {
+            remoteDeviceName: msg.deviceName,
+            folders: msg.folders,
+            notes: [],
+          });
+        }
+
+        const localNotes = await this.db.notes.toArray();
+
+        // Mark local pending notes that already match peer manifest identically
+        const remoteById = new Map(msg.notes.map((n) => [n.id, n]));
+        await this.db.transaction('rw', this.db.notes, async () => {
+          for (const local of localNotes) {
+            const remote = remoteById.get(local.id);
+            if (
+              remote &&
+              local.syncStatus === 'pending' &&
+              local.contentHash === remote.contentHash &&
+              local.deletedAt === remote.deletedAt
+            ) {
+              await this.db.notes.update(local.id, {
+                baseHash: local.contentHash,
+                syncStatus: 'synced',
+              });
+            }
+          }
+        });
+
+        const neededIds = diffManifest(localNotes, msg.notes);
+        if (neededIds.length > 0) {
+          this.log(
+            'webrtc',
+            'SYNC',
+            `Gửi SYNC_REQUEST cho ${neededIds.length} ghi chú.`
+          );
+          this.sendWireMessage({
+            type: 'SYNC_REQUEST',
+            noteIds: neededIds,
+          });
+        } else {
+          this.onDataSynced?.({
+            appliedNoteIds: [],
+            newConflictIds: [],
+            bytesTransferred: bytesReceived,
+          });
+        }
+        break;
+      }
+
+      case 'SYNC_REQUEST': {
+        this.log(
+          'webrtc',
+          'SYNC',
+          `Nhận SYNC_REQUEST (${msg.noteIds.length} ghi chú).`
+        );
+        const [rawNotes, allFolders] = await Promise.all([
+          this.db.notes.bulkGet(msg.noteIds),
+          this.db.folders.toArray(),
+        ]);
+        const notes: NoteSnapshot[] = rawNotes
+          .filter((n): n is NoteRecord => n !== undefined)
+          .map(toNoteSnapshot);
+        const folders: FolderWireRecord[] = allFolders.map(toFolderWireRecord);
+        this.trackSentFolders(allFolders);
+
+        this.sendWireMessage({
+          type: 'SYNC_PAYLOAD',
+          deviceId: this.deviceId,
+          deviceName: this.deviceName,
+          folders,
+          notes,
+        });
+        break;
+      }
+
+      case 'SYNC_PAYLOAD': {
+        this.log(
+          'webrtc',
+          'SYNC',
+          `Nhận SYNC_PAYLOAD (${msg.notes.length} ghi chú, ${msg.folders.length} thư mục).`
+        );
+        const mergeRes = await mergeIncomingRecords(this.db, {
+          remoteDeviceName: msg.deviceName,
+          folders: msg.folders,
+          notes: msg.notes,
+        });
+
+        if (
+          Object.keys(mergeRes.syncedHashes).length > 0 ||
+          msg.folders.length > 0
+        ) {
+          this.sendWireMessage({
+            type: 'SYNC_ACK',
+            syncedNoteHashes: mergeRes.syncedHashes,
+          });
+        }
+
+        this.onDataSynced?.({
+          appliedNoteIds: mergeRes.appliedNoteIds,
+          newConflictIds: mergeRes.newConflictIds,
+          bytesTransferred: bytesReceived,
+        });
+        break;
+      }
+
+      case 'SYNC_ACK': {
+        const entries = Object.entries(msg.syncedNoteHashes);
+        this.log(
+          'webrtc',
+          'SYNC',
+          `Nhận SYNC_ACK cho ${entries.length} ghi chú.`
+        );
+        const acknowledgedFolders = new Map(this.sentFolderVersions);
+        this.sentFolderVersions.clear();
+
+        await this.db.transaction(
+          'rw',
+          [this.db.notes, this.db.folders],
+          async () => {
+            for (const [noteId, ackedHash] of entries) {
+              const local = await this.db.notes.get(noteId);
+              if (
+                local &&
+                local.contentHash === ackedHash &&
+                local.syncStatus !== 'conflict'
+              ) {
+                await this.db.notes.update(noteId, {
+                  baseHash: ackedHash,
+                  syncStatus: 'synced',
+                });
+              }
+            }
+
+            for (const [folderId, sentUpdatedAt] of acknowledgedFolders) {
+              const localFolder = await this.db.folders.get(folderId);
+              if (
+                localFolder &&
+                localFolder.syncStatus === 'pending' &&
+                localFolder.updatedAt === sentUpdatedAt
+              ) {
+                await this.db.folders.update(folderId, {
+                  syncStatus: 'synced',
+                });
+              }
+            }
+          }
+        );
+
+        this.onDataSynced?.({
+          appliedNoteIds: [],
+          newConflictIds: [],
+          bytesTransferred: bytesReceived,
+        });
+        break;
+      }
+    }
+  }
+
+  private trackSentFolders(folders: { id: string; updatedAt: number; syncStatus: string }[]): void {
+    for (const folder of folders) {
+      if (folder.syncStatus === 'pending') {
+        this.sentFolderVersions.set(folder.id, folder.updatedAt);
+      }
+    }
+  }
+
+  sendWireMessage(msg: SyncWireMessage): boolean {
+    if (!this.dc || this.dc.readyState !== 'open' || this.destroyed) {
+      return false;
+    }
+    const frames = encodeMessageChunks(msg, CHUNK_SIZE_BYTES);
+    let totalBytes = 0;
+    for (const frame of frames) {
+      const serialized = JSON.stringify(frame);
+      totalBytes += textEncoder.encode(serialized).length;
+      this.dc.send(serialized);
+    }
+    this.log(
+      'webrtc',
+      'TRANSFER',
+      `Đã gửi ${msg.type} (${frames.length} mảnh, ${(totalBytes / 1024).toFixed(1)} KB).`
+    );
+    return true;
+  }
+
+  async sendManifest(): Promise<boolean> {
+    if (!this.dc || this.dc.readyState !== 'open' || this.destroyed) {
+      return false;
+    }
+    const [folders, notes] = await Promise.all([
+      this.db.folders.toArray(),
+      this.db.notes.toArray(),
+    ]);
+    this.trackSentFolders(folders);
+
+    return this.sendWireMessage({
+      type: 'SYNC_MANIFEST',
+      deviceId: this.deviceId,
+      deviceName: this.deviceName,
+      folders: folders.map(toFolderWireRecord),
+      notes: notes.map(toNoteSummary),
+    });
+  }
+
+  async sendPendingChanges(): Promise<boolean> {
+    if (!this.dc || this.dc.readyState !== 'open' || this.destroyed) {
+      return false;
+    }
+    const [pendingFolders, pendingNotes] = await Promise.all([
+      this.db.folders.where('syncStatus').equals('pending').toArray(),
+      this.db.notes.where('syncStatus').equals('pending').toArray(),
+    ]);
+    if (pendingFolders.length === 0 && pendingNotes.length === 0) {
+      return false;
+    }
+    this.trackSentFolders(pendingFolders);
+
+    return this.sendWireMessage({
+      type: 'SYNC_PAYLOAD',
+      deviceId: this.deviceId,
+      deviceName: this.deviceName,
+      folders: pendingFolders.map(toFolderWireRecord),
+      notes: pendingNotes.map(toNoteSnapshot),
+    });
+  }
+
+  async notifyMailboxUpdate(): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+    await this.transport.sendSignal({
+      type: 'mailbox-notify',
+      fromDeviceId: this.deviceId,
+      sentAt: Date.now(),
+    });
+  }
+
+  private closePeerConnection(): void {
+    this.pendingIceCandidates = [];
+    this.sentFolderVersions.clear();
+
+    const dc = this.dc;
+    this.dc = null;
+    if (dc) {
+      dc.onopen = null;
+      dc.onclose = null;
+      dc.onerror = null;
+      dc.onmessage = null;
+      try {
+        dc.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+
+    const pc = this.pc;
+    this.pc = null;
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.oniceconnectionstatechange = null;
+      pc.onconnectionstatechange = null;
+      pc.ondatachannel = null;
+      try {
+        pc.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+
+  async destroy(): Promise<void> {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.activePeer = null;
+    this._isOfferer = false;
+    this.closePeerConnection();
+    this._channelState = 'idle';
+    await this.transport.destroy();
+  }
+}

@@ -1,0 +1,701 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MeshNoteDB, createNote, getOrInitDeviceInfo, setPairing } from '../../db/database';
+import { deriveRoomHash } from '../../crypto/e2ee';
+import { getSupabaseClient } from '../supabaseClient';
+import {
+  SyncCoordinator,
+  type SyncCoordinatorState,
+} from '../syncCoordinator';
+import {
+  WebRTCManager,
+  buildIceServers,
+  isLexicographicalOfferer,
+  type PeerPresenceInfo,
+  type SignalingBroadcastEvent,
+  type SignalingHandlers,
+  type SignalingTransport,
+} from '../webrtcManager';
+import type { MailboxSupabaseLike } from '../mailboxClient';
+
+class FakeDataChannel {
+  label: string;
+  ordered: boolean;
+  readyState: RTCDataChannelState = 'connecting';
+  onopen: ((ev: Event) => void) | null = null;
+  onclose: ((ev: Event) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  sentMessages: string[] = [];
+  peerChannel: FakeDataChannel | null = null;
+
+  constructor(label: string, ordered = true) {
+    this.label = label;
+    this.ordered = ordered;
+  }
+
+  send(data: string) {
+    this.sentMessages.push(data);
+    if (this.peerChannel && this.peerChannel.readyState === 'open') {
+      queueMicrotask(() => {
+        this.peerChannel?.onmessage?.({ data } as MessageEvent);
+      });
+    }
+  }
+
+  openPair(other: FakeDataChannel) {
+    this.peerChannel = other;
+    other.peerChannel = this;
+    this.readyState = 'open';
+    other.readyState = 'open';
+    this.onopen?.(new Event('open'));
+    other.onopen?.(new Event('open'));
+  }
+
+  close() {
+    this.readyState = 'closed';
+    this.onclose?.(new Event('close'));
+  }
+}
+
+class FakeRTCPeerConnection {
+  localDescription: RTCSessionDescriptionInit | null = null;
+  remoteDescription: RTCSessionDescriptionInit | null = null;
+  iceConnectionState: RTCIceConnectionState = 'new';
+  connectionState: RTCPeerConnectionState = 'new';
+  onicecandidate: ((ev: RTCPeerConnectionIceEvent) => void) | null = null;
+  ondatachannel: ((ev: RTCDataChannelEvent) => void) | null = null;
+  oniceconnectionstatechange: ((ev: Event) => void) | null = null;
+  onconnectionstatechange: ((ev: Event) => void) | null = null;
+  createdChannels: FakeDataChannel[] = [];
+  addedIceCandidates: RTCIceCandidateInit[] = [];
+  closed = false;
+
+  createDataChannel(label: string, options?: RTCDataChannelInit) {
+    const dc = new FakeDataChannel(label, options?.ordered ?? true);
+    this.createdChannels.push(dc);
+    return dc as unknown as RTCDataChannel;
+  }
+
+  async createOffer(): Promise<RTCSessionDescriptionInit> {
+    return { type: 'offer', sdp: 'fake-sdp-offer' };
+  }
+
+  async createAnswer(): Promise<RTCSessionDescriptionInit> {
+    return { type: 'answer', sdp: 'fake-sdp-answer' };
+  }
+
+  async setLocalDescription(desc: RTCSessionDescriptionInit): Promise<void> {
+    this.localDescription = desc;
+  }
+
+  async setRemoteDescription(desc: RTCSessionDescriptionInit): Promise<void> {
+    this.remoteDescription = desc;
+  }
+
+  async addIceCandidate(candidate: RTCIceCandidateInit): Promise<void> {
+    this.addedIceCandidates.push(candidate);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.connectionState = 'closed';
+  }
+}
+
+class InMemorySignalingBus {
+  private peers = new Map<
+    string,
+    { presence: PeerPresenceInfo; handlers: SignalingHandlers }
+  >();
+
+  createTransport(localPresence: PeerPresenceInfo): SignalingTransport {
+    let connected = false;
+    return {
+      connect: async (handlers: SignalingHandlers) => {
+        connected = true;
+        this.peers.set(localPresence.deviceId, {
+          presence: localPresence,
+          handlers,
+        });
+        handlers.onStatus?.('SUBSCRIBED');
+        this.broadcastPeers();
+      },
+      sendSignal: async (event: SignalingBroadcastEvent) => {
+        if (!connected) return;
+        for (const [deviceId, entry] of this.peers.entries()) {
+          if (deviceId !== localPresence.deviceId) {
+            entry.handlers.onSignal?.(event);
+          }
+        }
+      },
+      destroy: async () => {
+        connected = false;
+        this.peers.delete(localPresence.deviceId);
+        this.broadcastPeers();
+      },
+    };
+  }
+
+  private broadcastPeers() {
+    for (const [deviceId, entry] of this.peers.entries()) {
+      const remotes = Array.from(this.peers.values())
+        .filter((p) => p.presence.deviceId !== deviceId)
+        .map((p) => p.presence);
+      entry.handlers.onPeersChanged?.(remotes);
+    }
+  }
+}
+
+function createFakeSupabaseClient(): MailboxSupabaseLike {
+  return {
+    from: () => ({}),
+  };
+}
+
+const createdDbs: MeshNoteDB[] = [];
+
+function createTestDb(): MeshNoteDB {
+  const testDb = new MeshNoteDB(`test-coord-${crypto.randomUUID()}`);
+  createdDbs.push(testDb);
+  return testDb;
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  while (createdDbs.length > 0) {
+    const testDb = createdDbs.pop();
+    if (testDb) {
+      await testDb.delete();
+    }
+  }
+});
+
+describe('WebRTCManager & SyncCoordinator', () => {
+  it('runs_in_local_mode_without_supabase_config', async () => {
+    const db = createTestDb();
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: null,
+    });
+
+    const observedStates: SyncCoordinatorState[] = [];
+    const unsubscribe = coordinator.subscribe((state) => {
+      observedStates.push(state);
+    });
+
+    await coordinator.start();
+    const state = coordinator.getState();
+    expect(state.mode).toBe('local');
+    expect(state.pairing).toBeNull();
+    expect(state.peerOnline).toBe(false);
+
+    // Calling local-change and syncNow without Supabase should be safe no-ops
+    coordinator.notifyLocalChange();
+    await coordinator.syncNow();
+    expect(coordinator.getState().mode).toBe('local');
+    expect(observedStates.length).toBeGreaterThanOrEqual(1);
+
+    unsubscribe();
+    await coordinator.destroy();
+  });
+
+  it('enforces_lexicographical_offerer_glare_rule', async () => {
+    expect(isLexicographicalOfferer('device-001', 'device-002')).toBe(true);
+    expect(isLexicographicalOfferer('device-002', 'device-001')).toBe(false);
+    expect(isLexicographicalOfferer('device-001', 'device-001')).toBe(false);
+
+    const dbA = createTestDb();
+    const dbB = createTestDb();
+    const bus = new InMemorySignalingBus();
+    const pcsA: FakeRTCPeerConnection[] = [];
+    const pcsB: FakeRTCPeerConnection[] = [];
+
+    const transportA = bus.createTransport({
+      deviceId: '0000-device-a',
+      deviceName: 'Device A',
+      joinedAt: 1000,
+    });
+    const transportB = bus.createTransport({
+      deviceId: 'ffff-device-b',
+      deviceName: 'Device B',
+      joinedAt: 1001,
+    });
+
+    const managerA = new WebRTCManager({
+      db: dbA,
+      deviceId: '0000-device-a',
+      deviceName: 'Device A',
+      transport: transportA,
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsA.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    const managerB = new WebRTCManager({
+      db: dbB,
+      deviceId: 'ffff-device-b',
+      deviceName: 'Device B',
+      transport: transportB,
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsB.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    await managerA.start();
+    await managerB.start();
+    // Flush microtasks for async createOffer/createAnswer exchange
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(managerA.isOfferer).toBe(true);
+    expect(managerB.isOfferer).toBe(false);
+
+    // Only Offerer (A) creates the DataChannel "meshnote-sync" { ordered: true }
+    expect(pcsA).toHaveLength(1);
+    expect(pcsA[0].createdChannels).toHaveLength(1);
+    expect(pcsA[0].createdChannels[0].label).toBe('meshnote-sync');
+    expect(pcsA[0].createdChannels[0].ordered).toBe(true);
+    expect(pcsA[0].localDescription?.type).toBe('offer');
+    expect(pcsA[0].remoteDescription?.type).toBe('answer');
+
+    expect(pcsB).toHaveLength(1);
+    expect(pcsB[0].createdChannels).toHaveLength(0);
+    expect(pcsB[0].remoteDescription?.type).toBe('offer');
+    expect(pcsB[0].localDescription?.type).toBe('answer');
+
+    await managerA.destroy();
+    await managerB.destroy();
+  });
+
+  it('falls_back_to_e2ee_mailbox_after_8s_nat_timeout', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-local-device' });
+    await db.meta.put({ key: 'deviceName', value: 'Laptop NAT' });
+
+    const pairingCode = '23456-789AB';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing(
+      {
+        pairingCode,
+        roomHash,
+        pairedAt: Date.now(),
+        autoSync: true,
+      },
+      db
+    );
+    await createNote({ title: 'NAT Blocked Note', content: 'Pending note' }, db);
+
+    let capturedHandlers: SignalingHandlers | null = null;
+    const sentSignals: SignalingBroadcastEvent[] = [];
+    const mockPushPending = vi.fn(async () => ({
+      pushedNotes: 1,
+      pushedFolders: 0,
+      rowCount: 1,
+    }));
+    const mockPullAndDelete = vi.fn(async () => ({
+      processedRows: 0,
+      skippedCorruptRows: 0,
+      appliedNoteIds: [],
+      newConflictIds: [],
+    }));
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (handlers) => {
+          capturedHandlers = handlers;
+          handlers.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async (event) => {
+          sentSignals.push(event);
+        },
+        destroy: async () => {},
+      }),
+      mailboxFactory: () => ({
+        pushPending: mockPushPending,
+        pullAndDelete: mockPullAndDelete,
+      }),
+      peerConnectionFactory: () => {
+        // Stays connecting forever (simulates Symmetric NAT blocking WebRTC)
+        return new FakeRTCPeerConnection() as unknown as RTCPeerConnection;
+      },
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    expect(coordinator.getState().mode).toBe('waiting');
+
+    // Peer joins Presence, WebRTC does not reach open
+    capturedHandlers!.onPeersChanged?.([
+      {
+        deviceId: 'ffff-remote-device',
+        deviceName: 'Phone 4G',
+        joinedAt: Date.now(),
+      },
+    ]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(coordinator.getState().peerOnline).toBe(true);
+    expect(coordinator.getState().peerName).toBe('Phone 4G');
+    expect(mockPushPending).not.toHaveBeenCalled();
+
+    // Advance to 7,999ms (total 8,099ms from start, 7,999ms from peer join? wait: 7,899ms)
+    await vi.advanceTimersByTimeAsync(7_800);
+    expect(mockPushPending).not.toHaveBeenCalled();
+
+    // Cross the 8,000ms NAT fallback threshold
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(mockPushPending).toHaveBeenCalledTimes(1);
+    expect(coordinator.getState().mode).toBe('mailbox');
+    expect(
+      coordinator
+        .getState()
+        .logs.some(
+          (entry) =>
+            entry.tag === 'FALLBACK' || entry.message.includes('[FALLBACK]')
+        )
+    ).toBe(true);
+    expect(sentSignals.some((s) => s.type === 'mailbox-notify')).toBe(true);
+
+    await coordinator.destroy();
+  });
+
+  it('syncs_notes_over_open_datachannel_including_large_utf8_and_cleans_up_on_stop', async () => {
+    const dbA = createTestDb();
+    const dbB = createTestDb();
+    await dbA.meta.put({ key: 'deviceId', value: '0000-peer-a' });
+    await dbA.meta.put({ key: 'deviceName', value: 'Laptop A' });
+    await dbB.meta.put({ key: 'deviceId', value: 'ffff-peer-b' });
+    await dbB.meta.put({ key: 'deviceName', value: 'Desktop B' });
+
+    const pairingCode = '23456-789AD';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, dbA);
+    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, dbB);
+
+    const largeContent = 'Đồng bộ WebRTC tiếng Việt có dấu 🚀 '.repeat(900);
+    const localNote = await createNote(
+      { title: 'Ghi chú lớn P2P', content: largeContent, tags: ['webrtc'] },
+      dbA
+    );
+
+    const bus = new InMemorySignalingBus();
+    const pcsA: FakeRTCPeerConnection[] = [];
+    const pcsB: FakeRTCPeerConnection[] = [];
+
+    const infoA = await getOrInitDeviceInfo(dbA);
+    const infoB = await getOrInitDeviceInfo(dbB);
+
+    const managerA = new WebRTCManager({
+      db: dbA,
+      deviceId: infoA.deviceId,
+      deviceName: infoA.deviceName,
+      transport: bus.createTransport({ ...infoA, joinedAt: 1 }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsA.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    const managerB = new WebRTCManager({
+      db: dbB,
+      deviceId: infoB.deviceId,
+      deviceName: infoB.deviceName,
+      transport: bus.createTransport({ ...infoB, joinedAt: 2 }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsB.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    await managerA.start();
+    await managerB.start();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Simulate ICE connecting both DataChannels
+    const dcA = pcsA[0].createdChannels[0];
+    const dcB = new FakeDataChannel('meshnote-sync', true);
+    pcsB[0].ondatachannel?.({ channel: dcB as unknown as RTCDataChannel } as RTCDataChannelEvent);
+    dcA.openPair(dcB);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Verify B received the large Vietnamese note and A received SYNC_ACK
+    const noteOnB = await dbB.notes.get(localNote.id);
+    expect(noteOnB?.title).toBe('Ghi chú lớn P2P');
+    expect(noteOnB?.content).toBe(largeContent);
+    expect(noteOnB?.syncStatus).toBe('synced');
+
+    const noteOnA = await dbA.notes.get(localNote.id);
+    expect(noteOnA?.syncStatus).toBe('synced');
+    expect(noteOnA?.baseHash).toBe(localNote.contentHash);
+
+    await managerA.destroy();
+    await managerB.destroy();
+    expect(pcsA[0].closed).toBe(true);
+    expect(pcsB[0].closed).toBe(true);
+  });
+
+  it('debounces_800ms_p2p_and_1500ms_mailbox_handles_pair_unpair_mailbox_notify_and_online', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-local-dev' });
+    await db.meta.put({ key: 'deviceName', value: 'Laptop' });
+
+    // Create a local note before pairing — pairWithCode should promote it to 'pending'
+    const prePairNote = await createNote(
+      { title: 'Trước ghép nối', content: 'Local first' },
+      db
+    );
+    expect(prePairNote.syncStatus).toBe('local');
+
+    let handlers: SignalingHandlers | null = null;
+    const destroyTransport = vi.fn(async () => {});
+    const sendSignal = vi.fn(async () => {});
+    const pushPending = vi.fn(async () => ({
+      pushedNotes: 1,
+      pushedFolders: 0,
+      rowCount: 1,
+    }));
+    const pullAndDelete = vi.fn(async () => ({
+      processedRows: 0,
+      skippedCorruptRows: 0,
+      appliedNoteIds: [],
+      newConflictIds: [],
+    }));
+    const pcs: FakeRTCPeerConnection[] = [];
+    let online = true;
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => {
+          handlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal,
+        destroy: destroyTransport,
+      }),
+      mailboxFactory: () => ({
+        pushPending,
+        pullAndDelete,
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcs.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      isOnline: () => online,
+    });
+
+    await coordinator.start();
+    expect(coordinator.getState().mode).toBe('local');
+
+    // Pair with valid code -> converts 'local' notes to 'pending', pulls mailbox
+    const pairing = await coordinator.pairWithCode('23456789ab');
+    expect(pairing.pairingCode).toBe('23456-789AB');
+    expect((await db.notes.get(prePairNote.id))?.syncStatus).toBe('pending');
+    expect(pullAndDelete).toHaveBeenCalledTimes(1);
+
+    // Peer is offline -> notifyLocalChange debounces 1500ms to mailbox
+    coordinator.notifyLocalChange();
+    await vi.advanceTimersByTimeAsync(1_400);
+    expect(pushPending).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(pushPending).toHaveBeenCalledTimes(1);
+    expect(coordinator.getState().mode).toBe('mailbox');
+
+    // Peer sends mailbox-notify -> triggers pullAndDelete
+    handlers!.onSignal?.({
+      type: 'mailbox-notify',
+      fromDeviceId: 'ffff-remote',
+      sentAt: Date.now(),
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pullAndDelete).toHaveBeenCalledTimes(2);
+
+    // Peer joins & DataChannel opens -> mode becomes 'p2p', notifyLocalChange debounces 800ms over DataChannel
+    handlers!.onPeersChanged?.([
+      { deviceId: 'ffff-remote', deviceName: 'Phone', joinedAt: Date.now() },
+    ]);
+    await vi.advanceTimersByTimeAsync(20);
+    const localDc = pcs[0].createdChannels[0];
+    const remoteDc = new FakeDataChannel('meshnote-sync', true);
+    localDc.openPair(remoteDc);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(coordinator.getState().mode).toBe('p2p');
+
+    const sentCountBefore = localDc.sentMessages.length;
+    coordinator.notifyLocalChange();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(localDc.sentMessages.length).toBe(sentCountBefore);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(localDc.sentMessages.length).toBeGreaterThan(sentCountBefore);
+
+    // Window offline -> online event pulls mailbox
+    online = false;
+    window.dispatchEvent(new Event('offline'));
+    expect(coordinator.getState().mode).toBe('offline');
+    online = true;
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pullAndDelete.mock.calls.length).toBeGreaterThanOrEqual(3);
+
+    // Unpair tears down transport & PC and resets pending -> local
+    await coordinator.unpair();
+    expect(destroyTransport).toHaveBeenCalledTimes(1);
+    expect(pcs[0].closed).toBe(true);
+    expect(coordinator.getState().mode).toBe('local');
+    expect(coordinator.getState().pairing).toBeNull();
+    expect((await db.notes.get(prePairNote.id))?.syncStatus).toBe('local');
+
+    await coordinator.destroy();
+  });
+
+  it('returns_null_supabase_client_when_env_missing_and_builds_stun_turn_ice_servers', () => {
+    vi.stubEnv('VITE_SUPABASE_URL', '');
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', '');
+    expect(getSupabaseClient()).toBeNull();
+
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://example.supabase.co');
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon-key-123');
+    const client = getSupabaseClient();
+    expect(client).not.toBeNull();
+
+    const defaultIce = buildIceServers({});
+    expect(defaultIce).toEqual([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ]);
+
+    const withTurn = buildIceServers({
+      VITE_TURN_URL: 'turn:turn.example.com:3478',
+      VITE_TURN_USERNAME: 'mesh',
+      VITE_TURN_CREDENTIAL: 'secret',
+    });
+    expect(withTurn).toEqual([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      {
+        urls: 'turn:turn.example.com:3478',
+        username: 'mesh',
+        credential: 'secret',
+      },
+    ]);
+  });
+
+  it('prevents_leaks_on_strictmode_double_mount_and_buffers_early_ice_candidates', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-strict-a' });
+    await db.meta.put({ key: 'deviceName', value: 'Strict A' });
+    const pairingCode = '23456-789AE';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, db);
+
+    let connectCount = 0;
+    let destroyCount = 0;
+    const pcs: FakeRTCPeerConnection[] = [];
+    let latestHandlers: SignalingHandlers | null = null;
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => {
+          connectCount += 1;
+          latestHandlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {
+          destroyCount += 1;
+        },
+      }),
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcs.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      isOnline: () => true,
+    });
+
+    // Simulate React StrictMode mount -> immediate unmount -> remount
+    const firstStart = coordinator.start();
+    const firstStop = coordinator.stop();
+    await Promise.all([firstStart, firstStop]);
+    await coordinator.start();
+
+    expect(connectCount).toBe(1);
+
+    // Peer joins; send early ICE candidate before sdp-answer arrives
+    latestHandlers!.onPeersChanged?.([
+      { deviceId: 'ffff-peer', deviceName: 'Peer', joinedAt: 1 },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pcs).toHaveLength(1);
+
+    // Glare check: incoming sdp-offer from peer with larger ID must be ignored by Offerer
+    latestHandlers!.onSignal?.({
+      type: 'sdp-offer',
+      fromDeviceId: 'ffff-peer',
+      toDeviceId: '0000-strict-a',
+      sdp: { type: 'offer', sdp: 'rogue-offer' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pcs[0].remoteDescription).toBeNull();
+
+    // Early ICE candidate arrives before remoteDescription -> buffered, then flushed on sdp-answer
+    latestHandlers!.onSignal?.({
+      type: 'ice-candidate',
+      fromDeviceId: 'ffff-peer',
+      toDeviceId: '0000-strict-a',
+      candidate: { candidate: 'candidate:1 1 udp 1 127.0.0.1 9999 typ host' },
+    });
+    expect(pcs[0].addedIceCandidates).toHaveLength(0);
+
+    latestHandlers!.onSignal?.({
+      type: 'sdp-answer',
+      fromDeviceId: 'ffff-peer',
+      toDeviceId: '0000-strict-a',
+      sdp: { type: 'answer', sdp: 'valid-answer' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pcs[0].addedIceCandidates).toHaveLength(1);
+
+    await coordinator.destroy();
+    expect(destroyCount).toBe(1);
+    expect(pcs[0].closed).toBe(true);
+  });
+});
