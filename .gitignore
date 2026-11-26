@@ -1,0 +1,17 @@
+# Git worktrees
+.worktrees/
+
+# Dependencies & Build
+node_modules/
+dist/
+.vercel/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
