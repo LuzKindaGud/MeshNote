@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MeshNoteDB, createNote, getOrInitDeviceInfo, setPairing } from '../../db/database';
+import {
+  MeshNoteDB,
+  createFolder,
+  createNote,
+  getOrInitDeviceInfo,
+  setPairing,
+} from '../../db/database';
 import { deriveRoomHash } from '../../crypto/e2ee';
 import { getSupabaseClient } from '../supabaseClient';
 import {
@@ -15,7 +21,7 @@ import {
   type SignalingHandlers,
   type SignalingTransport,
 } from '../webrtcManager';
-import type { MailboxSupabaseLike } from '../mailboxClient';
+import { MailboxClient, type MailboxSupabaseLike } from '../mailboxClient';
 
 class FakeDataChannel {
   label: string;
@@ -697,5 +703,330 @@ describe('WebRTCManager & SyncCoordinator', () => {
     await coordinator.destroy();
     expect(destroyCount).toBe(1);
     expect(pcs[0].closed).toBe(true);
+  });
+
+  it('recovers_webrtc_signaling_on_window_online_after_offline_start_or_connect_failure', async () => {
+    // Part A: paired device starts while offline, then window fires 'online'
+    const dbOffline = createTestDb();
+    await dbOffline.meta.put({ key: 'deviceId', value: '0000-offline-start' });
+    await dbOffline.meta.put({ key: 'deviceName', value: 'Laptop' });
+    const pairingCode = '23456-789AF';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing(
+      { pairingCode, roomHash, pairedAt: 1000, autoSync: true },
+      dbOffline
+    );
+
+    let online = false;
+    let connectAttempts = 0;
+    const pullFn = vi.fn(async () => ({
+      processedRows: 0,
+      skippedCorruptRows: 0,
+      appliedNoteIds: [],
+      newConflictIds: [],
+    }));
+    const pushFn = vi.fn(async () => ({
+      pushedNotes: 0,
+      pushedFolders: 0,
+      rowCount: 0,
+    }));
+
+    const coordOffline = new SyncCoordinator({
+      db: dbOffline,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => {
+          connectAttempts += 1;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {},
+      }),
+      mailboxFactory: () => ({
+        pushPending: pushFn,
+        pullAndDelete: pullFn,
+      }),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => online,
+    });
+
+    await coordOffline.start();
+    expect(coordOffline.getState().mode).toBe('offline');
+    expect(connectAttempts).toBe(0);
+
+    online = true;
+    window.dispatchEvent(new Event('online'));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(connectAttempts).toBe(1);
+    expect(pullFn).toHaveBeenCalledTimes(1);
+    expect(coordOffline.getState().mode).toBe('waiting');
+    await coordOffline.destroy();
+
+    // Part B: initial transport.connect() rejects while online -> destroyed cleanly, recovers on next 'online'
+    const dbRetry = createTestDb();
+    await dbRetry.meta.put({ key: 'deviceId', value: '0000-retry-start' });
+    await dbRetry.meta.put({ key: 'deviceName', value: 'Laptop' });
+    await setPairing(
+      { pairingCode, roomHash, pairedAt: 1000, autoSync: true },
+      dbRetry
+    );
+
+    let retryConnectCalls = 0;
+    let retryDestroyCalls = 0;
+    const coordRetry = new SyncCoordinator({
+      db: dbRetry,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => {
+          retryConnectCalls += 1;
+          if (retryConnectCalls === 1) {
+            throw new Error('Realtime timeout');
+          }
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {
+          retryDestroyCalls += 1;
+        },
+      }),
+      mailboxFactory: () => ({
+        pushPending: pushFn,
+        pullAndDelete: pullFn,
+      }),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    await coordRetry.start();
+    expect(retryConnectCalls).toBe(1);
+    expect(retryDestroyCalls).toBe(1);
+
+    window.dispatchEvent(new Event('online'));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(retryConnectCalls).toBe(2);
+    await coordRetry.destroy();
+    expect(retryDestroyCalls).toBe(2);
+  });
+
+  it('resets_lastMailboxHash_and_sync_status_when_re_pairing_to_new_room', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-repair-dev' });
+    await db.meta.put({ key: 'deviceName', value: 'Laptop' });
+
+    const insertedRows: Array<Record<string, unknown>> = [];
+    const fakeSupabase: MailboxSupabaseLike = {
+      from: () => ({
+        insert: vi.fn(async (row: Record<string, unknown>) => {
+          insertedRows.push(row);
+          return { data: null, error: null };
+        }),
+        select: vi.fn(() => {
+          const chain = {
+            eq: () => chain,
+            neq: () => chain,
+            order: async () => ({ data: [], error: null }),
+          };
+          return chain;
+        }),
+        delete: vi.fn(() => ({
+          in: async () => ({ data: null, error: null }),
+        })),
+      }),
+    };
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: fakeSupabase,
+      transportFactory: () => ({
+        connect: async (h) => h.onStatus?.('SUBSCRIBED'),
+        sendSignal: async () => {},
+        destroy: async () => {},
+      }),
+      mailboxFactory: (deps) => new MailboxClient(deps),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    await coordinator.pairWithCode('23456-789AG');
+
+    const folder = await createFolder('Room A Folder', db);
+    const pushedNote = await createNote(
+      { folderId: folder.id, title: 'Note A', content: 'In Room A' },
+      db
+    );
+    const syncedNote = await createNote(
+      { folderId: folder.id, title: 'Synced Note', content: 'Synced in Room A' },
+      db
+    );
+    await db.notes.update(syncedNote.id, { syncStatus: 'synced' });
+
+    // Push pending records to Room A
+    await coordinator.syncNow();
+    expect(insertedRows).toHaveLength(1);
+    expect((await db.notes.get(pushedNote.id))?.lastMailboxHash).toBe(
+      pushedNote.contentHash
+    );
+    expect((await db.folders.get(folder.id))?.lastMailboxUpdatedAt).toBe(
+      folder.updatedAt
+    );
+
+    // Unpair from Room A, then pair with Room B
+    await coordinator.unpair();
+    expect((await db.notes.get(pushedNote.id))?.lastMailboxHash).toBeNull();
+    expect((await db.folders.get(folder.id))?.lastMailboxUpdatedAt).toBeNull();
+
+    await coordinator.pairWithCode('34567-89ABH');
+    expect((await db.notes.get(pushedNote.id))?.syncStatus).toBe('pending');
+    expect((await db.notes.get(syncedNote.id))?.syncStatus).toBe('pending');
+    expect((await db.folders.get(folder.id))?.syncStatus).toBe('pending');
+
+    await coordinator.syncNow();
+    expect(insertedRows).toHaveLength(2);
+    expect(insertedRows[1].room_hash).toBe(
+      await deriveRoomHash('34567-89ABH')
+    );
+
+    await coordinator.destroy();
+  });
+
+  it('does_not_reset_8s_nat_fallback_timer_when_ice_fails_early', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-ice-fail' });
+    await db.meta.put({ key: 'deviceName', value: 'Laptop' });
+    const pairingCode = '23456-789AJ';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, db);
+
+    let handlers: SignalingHandlers | null = null;
+    const pcs: FakeRTCPeerConnection[] = [];
+    const pushPending = vi.fn(async () => ({
+      pushedNotes: 1,
+      pushedFolders: 0,
+      rowCount: 1,
+    }));
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => {
+          handlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {},
+      }),
+      mailboxFactory: () => ({
+        pushPending,
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcs.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    handlers!.onPeersChanged?.([
+      { deviceId: 'ffff-remote', deviceName: 'Phone', joinedAt: 1 },
+    ]);
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    // ICE fails at 4s -> channelState transitions to 'closed'
+    pcs[0].iceConnectionState = 'failed';
+    pcs[0].oniceconnectionstatechange?.(new Event('iceconnectionstatechange'));
+    expect(pushPending).not.toHaveBeenCalled();
+
+    // Advancing 4,000ms more (8,000ms total from peer join) MUST trigger fallback
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(pushPending).toHaveBeenCalledTimes(1);
+    expect(coordinator.getState().mode).toBe('mailbox');
+    expect(
+      coordinator.getState().logs.some((l) => l.tag === 'FALLBACK')
+    ).toBe(true);
+
+    await coordinator.destroy();
+  });
+
+  it('aborts_stale_handleSignal_resumption_after_peer_leave_or_destroy', async () => {
+    const db = createTestDb();
+    let resolveAnswer!: (desc: RTCSessionDescriptionInit) => void;
+    const sentSignals: SignalingBroadcastEvent[] = [];
+    const logs: Array<{ tag: string; message: string }> = [];
+    let handlers: SignalingHandlers | null = null;
+    let pcRef: FakeRTCPeerConnection | null = null;
+
+    class DeferredAnswerPC extends FakeRTCPeerConnection {
+      override createAnswer(): Promise<RTCSessionDescriptionInit> {
+        return new Promise((resolve) => {
+          resolveAnswer = resolve;
+        });
+      }
+    }
+
+    const manager = new WebRTCManager({
+      db,
+      deviceId: 'zzzz-answerer',
+      deviceName: 'Answerer',
+      transport: {
+        connect: async (h) => {
+          handlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async (event) => {
+          sentSignals.push(event);
+        },
+        destroy: async () => {},
+      },
+      peerConnectionFactory: () => {
+        pcRef = new DeferredAnswerPC();
+        return pcRef as unknown as RTCPeerConnection;
+      },
+      log: (_level, tag, message) => logs.push({ tag, message }),
+    });
+
+    await manager.start();
+    handlers!.onPeersChanged?.([
+      { deviceId: '0000-offerer', deviceName: 'Offerer', joinedAt: 1 },
+    ]);
+
+    // Trigger sdp-offer handling which suspends inside createAnswer()
+    handlers!.onSignal?.({
+      type: 'sdp-offer',
+      fromDeviceId: '0000-offerer',
+      toDeviceId: 'zzzz-answerer',
+      sdp: { type: 'offer', sdp: 'offer-sdp' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pcRef).not.toBeNull();
+
+    // Peer leaves while createAnswer() is pending -> pc is closed and cleared
+    handlers!.onPeersChanged?.([]);
+    expect(pcRef!.closed).toBe(true);
+
+    // Now resolve the suspended createAnswer() promise -> must abort cleanly without sending stale sdp-answer
+    resolveAnswer({ type: 'answer', sdp: 'stale-answer' });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(pcRef!.localDescription).toBeNull();
+    expect(sentSignals).toHaveLength(0);
+    expect(logs.some((l) => l.message.includes('gửi SDP Answer'))).toBe(false);
+
+    await manager.destroy();
   });
 });

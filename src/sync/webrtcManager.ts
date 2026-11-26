@@ -410,6 +410,9 @@ export class WebRTCManager {
       onPeersChanged: (peers) => this.handlePeersChanged(peers),
       onSignal: (event) => {
         void this.handleSignal(event).catch((err) => {
+          if (this.destroyed) {
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           this.log('warn', 'SIGNALING', `Lỗi xử lý tín hiệu WebRTC: ${msg}`);
         });
@@ -591,6 +594,9 @@ export class WebRTCManager {
         sdp: pc.localDescription ?? offer,
       });
     } catch (err) {
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.log('warn', 'SDP', `Lỗi tạo SDP Offer: ${msg}`);
     }
@@ -705,10 +711,22 @@ export class WebRTCManager {
           : (event.sdp as RTCSessionDescription);
 
       await pc.setRemoteDescription(remoteDesc);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       await this.flushPendingIceCandidates(pc);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
 
       const answer = await pc.createAnswer();
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       await pc.setLocalDescription(answer);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       this.log('webrtc', 'SDP', 'Nhận SDP Offer và gửi SDP Answer.');
 
       await this.transport.sendSignal({
@@ -721,7 +739,8 @@ export class WebRTCManager {
     }
 
     if (event.type === 'sdp-answer') {
-      if (!this._isOfferer || !this.pc) {
+      const pc = this.pc;
+      if (!this._isOfferer || !pc) {
         return;
       }
       const remoteDesc =
@@ -729,20 +748,30 @@ export class WebRTCManager {
           ? new globalThis.RTCSessionDescription(event.sdp)
           : (event.sdp as RTCSessionDescription);
 
-      await this.pc.setRemoteDescription(remoteDesc);
-      await this.flushPendingIceCandidates(this.pc);
+      await pc.setRemoteDescription(remoteDesc);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
+      await this.flushPendingIceCandidates(pc);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       this.log('webrtc', 'SDP', 'Đã nhận SDP Answer từ peer.');
       return;
     }
 
     if (event.type === 'ice-candidate') {
-      if (!this.pc || !this.pc.remoteDescription) {
+      const pc = this.pc;
+      if (!pc || !pc.remoteDescription) {
         if (this.pendingIceCandidates.length < MAX_PENDING_ICE_CANDIDATES) {
           this.pendingIceCandidates.push(event.candidate);
         }
         return;
       }
-      await this.addIceCandidate(this.pc, event.candidate);
+      await this.addIceCandidate(pc, event.candidate);
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       this.log('webrtc', 'ICE', 'Đã áp dụng ICE candidate từ peer.');
     }
   }
@@ -761,6 +790,9 @@ export class WebRTCManager {
   private async flushPendingIceCandidates(pc: RTCPeerConnection): Promise<void> {
     const queued = this.pendingIceCandidates.splice(0);
     for (const candidate of queued) {
+      if (this.destroyed || this.pc !== pc) {
+        return;
+      }
       await this.addIceCandidate(pc, candidate);
     }
   }
