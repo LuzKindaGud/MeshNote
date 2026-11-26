@@ -13,6 +13,7 @@ import {
   type SyncCoordinatorState,
 } from '../syncCoordinator';
 import {
+  SupabaseSignalingTransport,
   WebRTCManager,
   buildIceServers,
   isLexicographicalOfferer,
@@ -167,6 +168,7 @@ function createTestDb(): MeshNoteDB {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllEnvs();
   while (createdDbs.length > 0) {
@@ -1028,5 +1030,623 @@ describe('WebRTCManager & SyncCoordinator', () => {
     expect(logs.some((l) => l.message.includes('gửi SDP Answer'))).toBe(false);
 
     await manager.destroy();
+  });
+
+  it('syncs_folder_only_p2p_with_sync_ack_bumps_syncRevision_and_preserves_unacked_folders', async () => {
+    const dbA = createTestDb();
+    const dbB = createTestDb();
+    await dbA.meta.put({ key: 'deviceId', value: '0000-folder-a' });
+    await dbA.meta.put({ key: 'deviceName', value: 'Device A' });
+    await dbB.meta.put({ key: 'deviceId', value: 'ffff-folder-b' });
+    await dbB.meta.put({ key: 'deviceName', value: 'Device B' });
+
+    const pairingCode = '23456-789AK';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, dbA);
+    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, dbB);
+
+    const folder1 = await createFolder('Folder Sync Only', dbA);
+
+    const bus = new InMemorySignalingBus();
+    const pcsA: FakeRTCPeerConnection[] = [];
+    const pcsB: FakeRTCPeerConnection[] = [];
+
+    const coordA = new SyncCoordinator({
+      db: dbA,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: ({ localPresence }) => bus.createTransport(localPresence),
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          appliedFolderIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsA.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      isOnline: () => true,
+    });
+
+    const coordB = new SyncCoordinator({
+      db: dbB,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: ({ localPresence }) => bus.createTransport(localPresence),
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          appliedFolderIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsB.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      isOnline: () => true,
+    });
+
+    await coordA.start();
+    await coordB.start();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const initialRevA = coordA.getState().syncRevision;
+    const initialRevB = coordB.getState().syncRevision;
+
+    const dcA = pcsA[0].createdChannels[0];
+    const dcB = new FakeDataChannel('meshnote-sync', true);
+    pcsB[0].ondatachannel?.({
+      channel: dcB as unknown as RTCDataChannel,
+    } as RTCDataChannelEvent);
+    dcA.openPair(dcB);
+
+    await vi.waitFor(async () => {
+      expect((await dbB.folders.get(folder1.id))?.name).toBe(
+        'Folder Sync Only'
+      );
+      expect((await dbA.folders.get(folder1.id))?.syncStatus).toBe('synced');
+    });
+
+    expect(coordA.getState().syncRevision).toBeGreaterThan(initialRevA);
+    expect(coordB.getState().syncRevision).toBeGreaterThan(initialRevB);
+
+    await coordA.destroy();
+    await coordB.destroy();
+
+    // Verify selective sentFolderVersions cleanup on partial/stale SYNC_ACK
+    const dbSel = createTestDb();
+    const fAck = await createFolder('Acked Folder', dbSel);
+    const fKeep = await createFolder('Unacked Folder', dbSel);
+    await dbSel.folders.update(fAck.id, { syncStatus: 'pending' });
+    await dbSel.folders.update(fKeep.id, { syncStatus: 'pending' });
+
+    let selHandlers: SignalingHandlers | null = null;
+    const selPcs: FakeRTCPeerConnection[] = [];
+    const onDataSyncedSpy = vi.fn();
+    const selManager = new WebRTCManager({
+      db: dbSel,
+      deviceId: '0000-sel-a',
+      deviceName: 'Sel A',
+      transport: {
+        connect: async (h) => {
+          selHandlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {},
+      },
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        selPcs.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+      onDataSynced: onDataSyncedSpy,
+    });
+
+    await selManager.start();
+    selHandlers!.onPeersChanged?.([
+      { deviceId: 'ffff-sel-b', deviceName: 'Sel B', joinedAt: 1 },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+    const selDc = selPcs[0].createdChannels[0];
+    const selPeerDc = new FakeDataChannel('meshnote-sync', true);
+    selDc.openPair(selPeerDc);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Send partial SYNC_ACK acknowledging only fAck (and wrong version for fKeep)
+    const { encodeMessageChunks } = await import('../protocol');
+    for (const frame of encodeMessageChunks({
+      type: 'SYNC_ACK',
+      syncedNoteHashes: {},
+      syncedFolderVersions: {
+        [fAck.id]: fAck.updatedAt,
+        [fKeep.id]: fKeep.updatedAt - 1,
+      },
+    })) {
+      selDc.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
+    }
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect((await dbSel.folders.get(fAck.id))?.syncStatus).toBe('synced');
+    expect((await dbSel.folders.get(fKeep.id))?.syncStatus).toBe('pending');
+    expect(onDataSyncedSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ appliedFolderIds: [fAck.id] })
+    );
+
+    // Subsequent legacy SYNC_ACK without syncedFolderVersions still acks retained fKeep!
+    for (const frame of encodeMessageChunks({
+      type: 'SYNC_ACK',
+      syncedNoteHashes: {},
+    })) {
+      selDc.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    expect((await dbSel.folders.get(fKeep.id))?.syncStatus).toBe('synced');
+
+    await selManager.destroy();
+  });
+
+  it('settles_pending_SupabaseSignalingTransport_connect_on_CLOSED_and_destroy_without_wedging_stop', async () => {
+    let subscribeCb: ((status: string, err?: Error) => void) | null = null;
+    const mockChannel = {
+      on: () => mockChannel,
+      subscribe: (cb: (status: string, err?: Error) => void) => {
+        subscribeCb = cb;
+        return mockChannel;
+      },
+      track: async () => 'ok',
+      untrack: async () => 'ok',
+      unsubscribe: async () => 'ok',
+      send: async () => 'ok',
+      presenceState: () => ({}),
+    };
+    const fakeSupabase = {
+      channel: () => mockChannel,
+      removeChannel: async () => 'ok',
+      from: () => ({}),
+    };
+
+    // Part A: unexpected 'CLOSED' status rejects connect()
+    const transportA = new SupabaseSignalingTransport({
+      supabase: fakeSupabase as unknown as MailboxSupabaseLike,
+      roomHash: 'r'.repeat(64),
+      localPresence: { deviceId: 'd1', deviceName: 'D1', joinedAt: 1 },
+    });
+    const connectPromiseA = transportA.connect({});
+    subscribeCb!('CLOSED');
+    await expect(connectPromiseA).rejects.toThrow(/CLOSED/);
+    await transportA.destroy();
+
+    // Part B: destroy() / SyncCoordinator.stop() while connect() is pending resolves immediately
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-wedge-test' });
+    await db.meta.put({ key: 'deviceName', value: 'Wedge' });
+    const pairingCode = '23456-789AL';
+    await setPairing(
+      {
+        pairingCode,
+        roomHash: await deriveRoomHash(pairingCode),
+        pairedAt: 1000,
+        autoSync: true,
+      },
+      db
+    );
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: fakeSupabase as unknown as MailboxSupabaseLike,
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          appliedFolderIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    const startPromise = coordinator.start();
+    await new Promise((r) => setTimeout(r, 20));
+    await coordinator.stop();
+    await startPromise;
+    expect(coordinator.getState().mode).toBe('waiting');
+    await coordinator.destroy();
+  });
+
+  it('rejects_syncNow_preserving_lastSyncAt_on_mailbox_failure_and_coalesces_concurrent_stop', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-sync-err' });
+    await db.meta.put({ key: 'deviceName', value: 'Laptop' });
+    const pairingCode = '23456-789AM';
+    await setPairing(
+      {
+        pairingCode,
+        roomHash: await deriveRoomHash(pairingCode),
+        pairedAt: 1000,
+        autoSync: true,
+      },
+      db
+    );
+
+    let failPull = false;
+    let destroyCalls = 0;
+    let resolveDestroy!: () => void;
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => h.onStatus?.('SUBSCRIBED'),
+        sendSignal: async () => {},
+        destroy: async () => {
+          destroyCalls += 1;
+          await new Promise<void>((resolve) => {
+            resolveDestroy = resolve;
+          });
+        },
+      }),
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => {
+          if (failPull) {
+            throw new Error('Supabase mailbox unavailable');
+          }
+          return {
+            processedRows: 0,
+            skippedCorruptRows: 0,
+            appliedNoteIds: [],
+            appliedFolderIds: [],
+            newConflictIds: [],
+          };
+        },
+      }),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    expect(coordinator.getState().lastSyncAt).toBeNull();
+
+    failPull = true;
+    await expect(coordinator.syncNow()).rejects.toThrow(
+      'Supabase mailbox unavailable'
+    );
+    expect(coordinator.getState().lastSyncAt).toBeNull();
+    expect(coordinator.getState().isSyncing).toBe(false);
+
+    // Concurrent stop() calls must coalesce onto the same pending stopPromise
+    const stop1 = coordinator.stop();
+    const stop2 = coordinator.stop();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(destroyCalls).toBe(1);
+    resolveDestroy();
+    await Promise.all([stop1, stop2]);
+    expect(destroyCalls).toBe(1);
+  });
+
+  it('ignores_stray_peer_signals_guards_stale_manifest_tx_and_handles_sendPendingChanges_error', async () => {
+    const db = createTestDb();
+    let handlers: SignalingHandlers | null = null;
+    const pcs: FakeRTCPeerConnection[] = [];
+
+    const note = await createNote(
+      { title: 'Concurrent Edit', content: 'v1' },
+      db
+    );
+    await db.notes.update(note.id, { syncStatus: 'pending' });
+
+    const manager = new WebRTCManager({
+      db,
+      deviceId: '0000-local',
+      deviceName: 'Local',
+      transport: {
+        connect: async (h) => {
+          handlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {},
+      },
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcs.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    await manager.start();
+    handlers!.onPeersChanged?.([
+      { deviceId: 'ffff-active-peer', deviceName: 'Active Peer', joinedAt: 1 },
+    ]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pcs).toHaveLength(1);
+
+    // Stray 3rd device signal must be ignored without touching active pc
+    handlers!.onSignal?.({
+      type: 'sdp-answer',
+      fromDeviceId: 'mmmm-rogue-peer',
+      toDeviceId: '0000-local',
+      sdp: { type: 'answer', sdp: 'rogue-answer' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pcs[0].remoteDescription).toBeNull();
+
+    // Open DataChannel and test SYNC_MANIFEST re-read guard when note mutates mid-flight
+    const dcLocal = pcs[0].createdChannels[0];
+    const dcRemote = new FakeDataChannel('meshnote-sync', true);
+    dcLocal.openPair(dcRemote);
+
+    const origGet = db.notes.get.bind(db.notes);
+    let intercepted = false;
+    vi.spyOn(db.notes, 'get').mockImplementation(((id: string) => {
+      if (!intercepted && id === note.id) {
+        intercepted = true;
+        // Simulate concurrent local edit changing contentHash before update
+        return db.notes
+          .update(note.id, { contentHash: 'mutated-local-hash' })
+          .then(() => origGet(id));
+      }
+      return origGet(id);
+    }) as typeof db.notes.get);
+
+    // Inject a SYNC_MANIFEST with the OLD hash
+    const manifestFrames = (await import('../protocol')).encodeMessageChunks({
+      type: 'SYNC_MANIFEST',
+      deviceId: 'ffff-active-peer',
+      deviceName: 'Active Peer',
+      folders: [],
+      notes: [
+        {
+          id: note.id,
+          updatedAt: note.updatedAt,
+          contentHash: note.contentHash,
+          baseHash: null,
+          ancestorHashes: [],
+          deletedAt: null,
+        },
+      ],
+    });
+    for (const frame of manifestFrames) {
+      dcLocal.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    expect((await db.notes.get(note.id))?.syncStatus).toBe('pending');
+
+    await manager.destroy();
+
+    // Verify SyncCoordinator.notifyLocalChange catches rejecting sendPendingChanges cleanly
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const dbErr = createTestDb();
+    await dbErr.meta.put({ key: 'deviceId', value: '0000-err-send' });
+    await dbErr.meta.put({ key: 'deviceName', value: 'Err' });
+    const pCode = '23456-789AN';
+    await setPairing(
+      {
+        pairingCode: pCode,
+        roomHash: await deriveRoomHash(pCode),
+        pairedAt: 1000,
+        autoSync: true,
+      },
+      dbErr
+    );
+    let errHandlers: SignalingHandlers | null = null;
+    const errPcs: FakeRTCPeerConnection[] = [];
+    const coordErr = new SyncCoordinator({
+      db: dbErr,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: () => ({
+        connect: async (h) => {
+          errHandlers = h;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {},
+      }),
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          appliedFolderIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        errPcs.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      isOnline: () => true,
+    });
+    await coordErr.start();
+    errHandlers!.onPeersChanged?.([
+      { deviceId: 'ffff-remote', deviceName: 'Remote', joinedAt: 1 },
+    ]);
+    await vi.advanceTimersByTimeAsync(20);
+    const localCh = errPcs[0].createdChannels[0];
+    const remoteCh = new FakeDataChannel('meshnote-sync', true);
+    localCh.openPair(remoteCh);
+    await vi.advanceTimersByTimeAsync(20);
+
+    vi.spyOn(dbErr.notes, 'where').mockImplementationOnce(() => {
+      throw new Error('IndexedDB read failure');
+    });
+    coordErr.notifyLocalChange();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(
+      coordErr
+        .getState()
+        .logs.some((l) => l.level === 'warn' && l.tag === 'WEBRTC')
+    ).toBe(true);
+
+    await coordErr.destroy();
+  });
+
+  it('aborts_in_flight_mailbox_pull_when_unpair_or_pairWithCode_races', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-race-dev' });
+    await db.meta.put({ key: 'deviceName', value: 'Race Dev' });
+
+    const roomACode = '23456-789AP';
+    const roomAHash = await deriveRoomHash(roomACode);
+    const roomAKey = await (await import('../../crypto/e2ee')).deriveAesKey(
+      roomACode
+    );
+
+    const senderDb = createTestDb();
+    const remoteNote = await createNote(
+      { title: 'Room A Secret', content: 'Must not leak after unpair' },
+      senderDb
+    );
+    const env = await (await import('../../crypto/e2ee')).encryptJson(
+      roomAKey,
+      {
+        type: 'SYNC_PAYLOAD',
+        deviceId: 'ffff-sender',
+        deviceName: 'Sender',
+        folders: [],
+        notes: [
+          {
+            id: remoteNote.id,
+            folderId: remoteNote.folderId,
+            title: remoteNote.title,
+            content: remoteNote.content,
+            tags: remoteNote.tags,
+            version: remoteNote.version,
+            contentHash: remoteNote.contentHash,
+            baseHash: remoteNote.baseHash,
+            ancestorHashes: remoteNote.ancestorHashes,
+            updatedAt: remoteNote.updatedAt,
+            updatedBy: remoteNote.updatedBy,
+            deletedAt: remoteNote.deletedAt,
+          },
+        ],
+      }
+    );
+
+    let resolveRoomASelect!: (val: {
+      data: Array<Record<string, unknown>>;
+      error: null;
+    }) => void;
+    let notifySelectStarted!: () => void;
+    const selectStarted = new Promise<void>((resolve) => {
+      notifySelectStarted = resolve;
+    });
+    let deleteCalled = false;
+    let selectCount = 0;
+
+    const fakeSupabase: MailboxSupabaseLike = {
+      from: () => ({
+        insert: async () => ({ data: null, error: null }),
+        select: () => {
+          selectCount += 1;
+          const currentCall = selectCount;
+          const builder = {
+            eq: () => builder,
+            neq: () => builder,
+            order: () => {
+              if (currentCall === 1) {
+                notifySelectStarted();
+                return new Promise((resolve) => {
+                  resolveRoomASelect = resolve;
+                });
+              }
+              return Promise.resolve({ data: [], error: null });
+            },
+          };
+          return builder;
+        },
+        delete: () => ({
+          in: async () => {
+            deleteCalled = true;
+            return { data: null, error: null };
+          },
+        }),
+      }),
+    };
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: fakeSupabase,
+      transportFactory: () => ({
+        connect: async (h) => h.onStatus?.('SUBSCRIBED'),
+        sendSignal: async () => {},
+        destroy: async () => {},
+      }),
+      mailboxFactory: (deps) => new MailboxClient(deps),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    const pairPromise = coordinator.pairWithCode(roomACode);
+    // Deterministically wait until MailboxClient.pullAndDelete reaches Room A select()
+    await selectStarted;
+    expect(selectCount).toBe(1);
+
+    // Unpair while Room A pull is still in flight
+    const unpairPromise = coordinator.unpair();
+    resolveRoomASelect({
+      data: [
+        {
+          id: 'row-room-a-1',
+          room_hash: roomAHash,
+          sender_id: 'ffff-sender',
+          iv: env.iv,
+          ciphertext: env.ciphertext,
+          created_at: '2026-11-26T10:00:00.000Z',
+        },
+      ],
+      error: null,
+    });
+    await Promise.all([pairPromise, unpairPromise]);
+
+    expect(await db.notes.get(remoteNote.id)).toBeUndefined();
+    expect(deleteCalled).toBe(false);
+    expect(coordinator.getState().mode).toBe('local');
+    expect(coordinator.getState().pairing).toBeNull();
+
+    await coordinator.destroy();
   });
 });

@@ -39,6 +39,18 @@ export interface SyncCoordinatorState {
   logs: ProtocolLogEntry[];
   lastSyncAt: number | null;
   isSyncing: boolean;
+  syncRevision: number;
+}
+
+export interface SyncCoordinatorMailboxLike {
+  pushPending: MailboxClient['pushPending'];
+  pullAndDelete: () => Promise<{
+    processedRows: number;
+    skippedCorruptRows: number;
+    appliedNoteIds: string[];
+    appliedFolderIds?: string[];
+    newConflictIds: string[];
+  }>;
 }
 
 export interface SyncCoordinatorOptions {
@@ -57,7 +69,8 @@ export interface SyncCoordinatorOptions {
     roomHash: string;
     aesKey: CryptoKey;
     log: SyncLogFn;
-  }) => Pick<MailboxClient, 'pushPending' | 'pullAndDelete'>;
+    isStale?: () => boolean;
+  }) => SyncCoordinatorMailboxLike;
   peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   isOnline?: () => boolean;
   natFallbackTimeoutMs?: number;
@@ -105,15 +118,13 @@ export class SyncCoordinator {
     logs: [],
     lastSyncAt: null,
     isSyncing: false,
+    syncRevision: 0,
   };
 
   private deviceId = '';
   private deviceName = '';
   private webrtcManager: WebRTCManager | null = null;
-  private mailboxClient: Pick<
-    MailboxClient,
-    'pushPending' | 'pullAndDelete'
-  > | null = null;
+  private mailboxClient: SyncCoordinatorMailboxLike | null = null;
   private cachedAesKey: { pairingCode: string; key: CryptoKey } | null = null;
   private channelState: WebRTCChannelState = 'idle';
   private mailboxFallbackActive = false;
@@ -122,7 +133,7 @@ export class SyncCoordinator {
   private natFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private windowListenersAttached = false;
   private started = false;
-  private activatingSession = false;
+  private activeActivationCount = 0;
   private stopPromise: Promise<void> | null = null;
   private runId = 0;
 
@@ -254,7 +265,7 @@ export class SyncCoordinator {
 
     if (this.state.pairing && this.supabase) {
       if (!this.webrtcManager) {
-        if (!this.activatingSession) {
+        if (this.activeActivationCount === 0) {
           const currentRunId = this.runId;
           void this.activatePairingSession(this.state.pairing, currentRunId).then(
             () => {
@@ -349,38 +360,70 @@ export class SyncCoordinator {
     }, this.mailboxDebounceMs);
   }
 
-  private async pullFromMailbox(): Promise<void> {
+  private async pullFromMailbox(options?: {
+    throwOnError?: boolean;
+  }): Promise<void> {
     if (!this.mailboxClient || !this.isOnlineFn()) {
       return;
     }
+    const expectedRunId = this.runId;
     try {
       const res = await this.mailboxClient.pullAndDelete();
+      if (!this.started || expectedRunId !== this.runId) {
+        return;
+      }
       const conflictCount = await this.db.conflicts.count();
-      if (res.processedRows > 0) {
+      if (!this.started || expectedRunId !== this.runId) {
+        return;
+      }
+      const hasDbMutation =
+        res.appliedNoteIds.length > 0 ||
+        (res.appliedFolderIds?.length ?? 0) > 0 ||
+        res.newConflictIds.length > 0;
+      if (
+        res.processedRows > 0 ||
+        hasDbMutation ||
+        conflictCount !== this.state.conflictCount
+      ) {
         this.updateState({
           conflictCount,
-          lastSyncAt: Date.now(),
+          syncRevision: hasDbMutation
+            ? this.state.syncRevision + 1
+            : this.state.syncRevision,
+          lastSyncAt:
+            res.processedRows > 0 ? Date.now() : this.state.lastSyncAt,
         });
-      } else if (conflictCount !== this.state.conflictCount) {
-        this.updateState({ conflictCount });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.appendLog('warn', 'MAILBOX', `Kéo hộp thư E2EE thất bại: ${msg}`);
+      if (options?.throwOnError) {
+        throw err;
+      }
     }
   }
 
-  private async pushToMailboxAndNotify(): Promise<void> {
+  private async pushToMailboxAndNotify(options?: {
+    throwOnError?: boolean;
+  }): Promise<void> {
     if (!this.mailboxClient || !this.isOnlineFn()) {
       return;
     }
+    const expectedRunId = this.runId;
     try {
       const res = await this.mailboxClient.pushPending();
+      if (!this.started || expectedRunId !== this.runId) {
+        return;
+      }
       if (res.rowCount > 0) {
         this.mailboxFallbackActive = true;
       }
       this.updateState({
         mode: this.computeMode(),
+        syncRevision:
+          res.rowCount > 0
+            ? this.state.syncRevision + 1
+            : this.state.syncRevision,
         lastSyncAt: res.rowCount > 0 ? Date.now() : this.state.lastSyncAt,
       });
 
@@ -390,6 +433,9 @@ export class SyncCoordinator {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.appendLog('error', 'MAILBOX', `Đẩy hộp thư E2EE thất bại: ${msg}`);
+      if (options?.throwOnError) {
+        throw err;
+      }
     }
   }
 
@@ -410,7 +456,7 @@ export class SyncCoordinator {
     pairing: PairingMeta,
     expectedRunId: number
   ): Promise<void> {
-    this.activatingSession = true;
+    this.activeActivationCount += 1;
     try {
       await this.teardownSession();
       if (!this.started || expectedRunId !== this.runId || !this.supabase) {
@@ -434,6 +480,7 @@ export class SyncCoordinator {
         roomHash: pairing.roomHash,
         aesKey,
         log: this.appendLog,
+        isStale: () => !this.started || expectedRunId !== this.runId,
       });
 
       if (!this.isOnlineFn()) {
@@ -500,20 +547,30 @@ export class SyncCoordinator {
           }
           this.syncMode();
         },
-        onDataSynced: ({ appliedNoteIds, newConflictIds }) => {
+        onDataSynced: ({
+          appliedNoteIds,
+          appliedFolderIds,
+          newConflictIds,
+        }) => {
           if (!this.started || expectedRunId !== this.runId) {
             return;
           }
+          const hasMutation =
+            appliedNoteIds.length > 0 ||
+            appliedFolderIds.length > 0 ||
+            newConflictIds.length > 0;
           void this.db.conflicts.count().then((conflictCount) => {
             if (!this.started || expectedRunId !== this.runId) {
               return;
             }
             this.updateState({
               conflictCount,
-              lastSyncAt:
-                appliedNoteIds.length > 0 || newConflictIds.length > 0
-                  ? Date.now()
-                  : (this.state.lastSyncAt ?? Date.now()),
+              syncRevision: hasMutation
+                ? this.state.syncRevision + 1
+                : this.state.syncRevision,
+              lastSyncAt: hasMutation
+                ? Date.now()
+                : (this.state.lastSyncAt ?? Date.now()),
             });
           });
         },
@@ -566,7 +623,7 @@ export class SyncCoordinator {
         await manager.destroy();
       }
     } finally {
-      this.activatingSession = false;
+      this.activeActivationCount = Math.max(0, this.activeActivationCount - 1);
     }
   }
 
@@ -630,6 +687,9 @@ export class SyncCoordinator {
    * Stops timers, listeners, signaling channels, and WebRTC connections cleanly.
    */
   async stop(): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
     this.runId += 1;
     this.started = false;
     this.detachWindowListeners();
@@ -686,6 +746,12 @@ export class SyncCoordinator {
       this.deviceName = info.deviceName;
     }
 
+    const expectedRunId = ++this.runId;
+    await this.teardownSession();
+    if (expectedRunId !== this.runId) {
+      return pairing;
+    }
+
     const previousPairing = this.state.pairing ?? (await getPairing(this.db));
     const isSameActiveRoom = previousPairing?.roomHash === roomHash;
 
@@ -718,6 +784,10 @@ export class SyncCoordinator {
       }
     );
 
+    if (expectedRunId !== this.runId) {
+      return pairing;
+    }
+
     this.appendLog(
       'info',
       'PAIRING',
@@ -725,6 +795,9 @@ export class SyncCoordinator {
     );
 
     const conflictCount = await this.db.conflicts.count();
+    if (expectedRunId !== this.runId) {
+      return pairing;
+    }
     this.updateState({
       pairing,
       conflictCount,
@@ -733,8 +806,8 @@ export class SyncCoordinator {
       mode: this.computeMode(pairing),
     });
 
-    if (this.started && this.supabase) {
-      await this.activatePairingSession(pairing, this.runId);
+    if (this.started && this.supabase && expectedRunId === this.runId) {
+      await this.activatePairingSession(pairing, expectedRunId);
     }
 
     return pairing;
@@ -744,10 +817,16 @@ export class SyncCoordinator {
    * Disconnects from the current pairing room and restores local-only mode.
    */
   async unpair(): Promise<void> {
-    this.runId += 1;
+    const unpairRunId = ++this.runId;
     this.cachedAesKey = null;
     await this.teardownSession();
+    if (unpairRunId !== this.runId) {
+      return;
+    }
     await setPairing(null, this.db);
+    if (unpairRunId !== this.runId) {
+      return;
+    }
 
     await this.db.transaction(
       'rw',
@@ -800,13 +879,32 @@ export class SyncCoordinator {
         if (!this.started || expectedRunId !== this.runId) {
           return;
         }
-        void this.webrtcManager?.sendPendingChanges().then((sent) => {
-          if (sent) {
-            this.updateState({ lastSyncAt: Date.now() });
-          } else if (this.channelState !== 'open') {
-            this.scheduleMailboxDebounce();
-          }
-        });
+        void this.webrtcManager
+          ?.sendPendingChanges()
+          .then((sent) => {
+            if (!this.started || expectedRunId !== this.runId) {
+              return;
+            }
+            if (sent) {
+              this.updateState({ lastSyncAt: Date.now() });
+            } else if (this.channelState !== 'open') {
+              this.scheduleMailboxDebounce();
+            }
+          })
+          .catch((err) => {
+            if (!this.started || expectedRunId !== this.runId) {
+              return;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            this.appendLog(
+              'warn',
+              'WEBRTC',
+              `Gửi thay đổi qua WebRTC DataChannel thất bại: ${msg}`
+            );
+            if (this.channelState !== 'open') {
+              this.scheduleMailboxDebounce();
+            }
+          });
       }, this.p2pDebounceMs);
       return;
     }
@@ -843,16 +941,23 @@ export class SyncCoordinator {
       return;
     }
 
+    const expectedRunId = this.runId;
     this.updateState({ isSyncing: true });
     try {
       if (this.channelState === 'open' && this.webrtcManager) {
         await this.webrtcManager.sendManifest();
-        await this.pullFromMailbox();
+        await this.pullFromMailbox({ throwOnError: true });
       } else {
-        await this.pullFromMailbox();
-        await this.pushToMailboxAndNotify();
+        await this.pullFromMailbox({ throwOnError: true });
+        await this.pushToMailboxAndNotify({ throwOnError: true });
+      }
+      if (expectedRunId !== this.runId) {
+        return;
       }
       const conflictCount = await this.db.conflicts.count();
+      if (expectedRunId !== this.runId) {
+        return;
+      }
       this.updateState({
         conflictCount,
         lastSyncAt: Date.now(),

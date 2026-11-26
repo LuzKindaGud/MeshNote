@@ -130,6 +130,7 @@ export class SupabaseSignalingTransport implements SignalingTransport {
   private channel: RealtimeChannel | null = null;
   private handlers: SignalingHandlers = {};
   private destroyed = false;
+  private settlePendingConnect: ((err?: Error) => void) | null = null;
 
   constructor(deps: {
     supabase: SupabaseClient | MailboxSupabaseLike;
@@ -219,13 +220,23 @@ export class SupabaseSignalingTransport implements SignalingTransport {
       const settleResolve = () => {
         if (!settled) {
           settled = true;
+          this.settlePendingConnect = null;
           resolve();
         }
       };
       const settleReject = (err: Error) => {
         if (!settled) {
           settled = true;
+          this.settlePendingConnect = null;
           reject(err);
+        }
+      };
+
+      this.settlePendingConnect = (err?: Error) => {
+        if (err) {
+          settleReject(err);
+        } else {
+          settleResolve();
         }
       };
 
@@ -242,7 +253,9 @@ export class SupabaseSignalingTransport implements SignalingTransport {
           void channel
             .track(this.localPresence)
             .then(() => {
-              this.emitRemotePeers();
+              if (!this.destroyed) {
+                this.emitRemotePeers();
+              }
               settleResolve();
             })
             .catch((trackErr) => {
@@ -255,12 +268,20 @@ export class SupabaseSignalingTransport implements SignalingTransport {
           return;
         }
 
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        if (
+          status === 'CHANNEL_ERROR' ||
+          status === 'TIMED_OUT' ||
+          status === 'CLOSED'
+        ) {
           settleReject(
             err ?? new Error(`Supabase Realtime signaling failed: ${status}`)
           );
         }
       });
+
+      if (this.destroyed) {
+        settleResolve();
+      }
     });
   }
 
@@ -278,6 +299,8 @@ export class SupabaseSignalingTransport implements SignalingTransport {
   async destroy(): Promise<void> {
     this.destroyed = true;
     this.handlers = {};
+    this.settlePendingConnect?.();
+    this.settlePendingConnect = null;
     const ch = this.channel;
     this.channel = null;
     if (!ch) {
@@ -317,6 +340,7 @@ export interface WebRTCManagerDeps {
   onChannelStateChange?: (state: WebRTCChannelState) => void;
   onDataSynced?: (result: {
     appliedNoteIds: string[];
+    appliedFolderIds: string[];
     newConflictIds: string[];
     bytesTransferred: number;
   }) => void;
@@ -680,6 +704,15 @@ export class WebRTCManager {
       return;
     }
 
+    if (this.activePeer && event.fromDeviceId !== this.activePeer.deviceId) {
+      this.log(
+        'warn',
+        'SIGNALING',
+        `Bỏ qua tín hiệu ${event.type} từ thiết bị không khớp (${event.fromDeviceId.slice(0, 8)}…).`
+      );
+      return;
+    }
+
     if (event.type === 'sdp-offer') {
       if (isLexicographicalOfferer(this.deviceId, event.fromDeviceId)) {
         this.log(
@@ -823,19 +856,22 @@ export class WebRTCManager {
         );
 
         // Merge folder metadata immediately via LWW
-        if (msg.folders.length > 0) {
-          await mergeIncomingRecords(this.db, {
-            remoteDeviceName: msg.deviceName,
-            folders: msg.folders,
-            notes: [],
-          });
-        }
-
-        const localNotes = await this.db.notes.toArray();
+        const folderMergeRes =
+          msg.folders.length > 0
+            ? await mergeIncomingRecords(this.db, {
+                remoteDeviceName: msg.deviceName,
+                folders: msg.folders,
+                notes: [],
+              })
+            : null;
+        const appliedFolderIds = folderMergeRes?.appliedFolderIds ?? [];
 
         // Mark local pending notes that already match peer manifest identically
         const remoteById = new Map(msg.notes.map((n) => [n.id, n]));
+        const manifestSyncedNoteIds: string[] = [];
+        let localNotes: NoteRecord[] = [];
         await this.db.transaction('rw', this.db.notes, async () => {
+          localNotes = await this.db.notes.toArray();
           for (const local of localNotes) {
             const remote = remoteById.get(local.id);
             if (
@@ -844,10 +880,19 @@ export class WebRTCManager {
               local.contentHash === remote.contentHash &&
               local.deletedAt === remote.deletedAt
             ) {
-              await this.db.notes.update(local.id, {
-                baseHash: local.contentHash,
-                syncStatus: 'synced',
-              });
+              const current = await this.db.notes.get(local.id);
+              if (
+                current &&
+                current.syncStatus === 'pending' &&
+                current.contentHash === remote.contentHash &&
+                current.deletedAt === remote.deletedAt
+              ) {
+                await this.db.notes.update(local.id, {
+                  baseHash: current.contentHash,
+                  syncStatus: 'synced',
+                });
+                manifestSyncedNoteIds.push(local.id);
+              }
             }
           }
         });
@@ -863,9 +908,29 @@ export class WebRTCManager {
             type: 'SYNC_REQUEST',
             noteIds: neededIds,
           });
+          if (appliedFolderIds.length > 0 || manifestSyncedNoteIds.length > 0) {
+            this.onDataSynced?.({
+              appliedNoteIds: manifestSyncedNoteIds,
+              appliedFolderIds,
+              newConflictIds: [],
+              bytesTransferred: bytesReceived,
+            });
+          }
         } else {
+          if (
+            msg.folders.length > 0 &&
+            folderMergeRes &&
+            Object.keys(folderMergeRes.syncedFolderVersions).length > 0
+          ) {
+            this.sendWireMessage({
+              type: 'SYNC_ACK',
+              syncedNoteHashes: {},
+              syncedFolderVersions: folderMergeRes.syncedFolderVersions,
+            });
+          }
           this.onDataSynced?.({
-            appliedNoteIds: [],
+            appliedNoteIds: manifestSyncedNoteIds,
+            appliedFolderIds,
             newConflictIds: [],
             bytesTransferred: bytesReceived,
           });
@@ -913,16 +978,18 @@ export class WebRTCManager {
 
         if (
           Object.keys(mergeRes.syncedHashes).length > 0 ||
-          msg.folders.length > 0
+          Object.keys(mergeRes.syncedFolderVersions).length > 0
         ) {
           this.sendWireMessage({
             type: 'SYNC_ACK',
             syncedNoteHashes: mergeRes.syncedHashes,
+            syncedFolderVersions: mergeRes.syncedFolderVersions,
           });
         }
 
         this.onDataSynced?.({
           appliedNoteIds: mergeRes.appliedNoteIds,
+          appliedFolderIds: mergeRes.appliedFolderIds,
           newConflictIds: mergeRes.newConflictIds,
           bytesTransferred: bytesReceived,
         });
@@ -931,13 +998,19 @@ export class WebRTCManager {
 
       case 'SYNC_ACK': {
         const entries = Object.entries(msg.syncedNoteHashes);
+        const folderAckEntries: Array<[string, number]> =
+          msg.syncedFolderVersions
+            ? Object.entries(msg.syncedFolderVersions)
+            : Array.from(this.sentFolderVersions.entries());
+
         this.log(
           'webrtc',
           'SYNC',
-          `Nhận SYNC_ACK cho ${entries.length} ghi chú.`
+          `Nhận SYNC_ACK cho ${entries.length} ghi chú${folderAckEntries.length > 0 ? `, ${folderAckEntries.length} thư mục` : ''}.`
         );
-        const acknowledgedFolders = new Map(this.sentFolderVersions);
-        this.sentFolderVersions.clear();
+
+        const ackedNoteIds: string[] = [];
+        const ackedFolderIds: string[] = [];
 
         await this.db.transaction(
           'rw',
@@ -948,32 +1021,51 @@ export class WebRTCManager {
               if (
                 local &&
                 local.contentHash === ackedHash &&
-                local.syncStatus !== 'conflict'
+                local.syncStatus !== 'conflict' &&
+                (local.syncStatus !== 'synced' || local.baseHash !== ackedHash)
               ) {
                 await this.db.notes.update(noteId, {
                   baseHash: ackedHash,
                   syncStatus: 'synced',
                 });
+                ackedNoteIds.push(noteId);
               }
             }
 
-            for (const [folderId, sentUpdatedAt] of acknowledgedFolders) {
+            for (const [folderId, ackedUpdatedAt] of folderAckEntries) {
+              const trackedSentAt = this.sentFolderVersions.get(folderId);
+              if (
+                msg.syncedFolderVersions &&
+                trackedSentAt !== undefined &&
+                trackedSentAt !== ackedUpdatedAt
+              ) {
+                continue;
+              }
+
               const localFolder = await this.db.folders.get(folderId);
               if (
                 localFolder &&
                 localFolder.syncStatus === 'pending' &&
-                localFolder.updatedAt === sentUpdatedAt
+                localFolder.updatedAt === ackedUpdatedAt
               ) {
                 await this.db.folders.update(folderId, {
                   syncStatus: 'synced',
                 });
+                ackedFolderIds.push(folderId);
               }
             }
           }
         );
 
+        for (const [folderId, ackedUpdatedAt] of folderAckEntries) {
+          if (this.sentFolderVersions.get(folderId) === ackedUpdatedAt) {
+            this.sentFolderVersions.delete(folderId);
+          }
+        }
+
         this.onDataSynced?.({
-          appliedNoteIds: [],
+          appliedNoteIds: ackedNoteIds,
+          appliedFolderIds: ackedFolderIds,
           newConflictIds: [],
           bytesTransferred: bytesReceived,
         });

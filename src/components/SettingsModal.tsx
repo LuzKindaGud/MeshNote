@@ -190,9 +190,9 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4">
           <div className="flex items-center gap-2">
             <Settings className="h-5 w-5 text-slate-700" aria-hidden="true" />
             <h2
@@ -213,7 +213,7 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="space-y-6 p-5">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-5">
           {feedback && (
             <div
               role="status"

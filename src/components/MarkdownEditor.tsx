@@ -386,7 +386,9 @@ export function MarkdownEditor({
 
       <div
         className={`min-h-0 flex-1 overflow-hidden ${
-          mode === 'split' ? 'grid grid-cols-1 lg:grid-cols-2' : 'flex flex-col'
+          mode === 'split'
+            ? 'grid grid-cols-1 grid-rows-2 lg:grid-cols-2 lg:grid-rows-1'
+            : 'flex flex-col'
         }`}
       >
         {(mode === 'edit' || mode === 'split') && (
@@ -404,7 +406,9 @@ export function MarkdownEditor({
               }
               placeholder="Viết ghi chú bằng Markdown... Hỗ trợ #tag và [[liên kết ghi chú]]."
               aria-label="Nội dung Markdown"
-              className="h-full min-h-[280px] w-full flex-1 resize-none bg-white p-4 font-mono text-sm leading-6 text-slate-900 placeholder:text-slate-400 focus:outline-none sm:p-6"
+              className={`h-full w-full flex-1 resize-none bg-white p-4 font-mono text-sm leading-6 text-slate-900 placeholder:text-slate-400 focus:outline-none sm:p-6 ${
+                mode === 'split' ? 'min-h-0' : 'min-h-[280px]'
+              }`}
             />
           </div>
         )}

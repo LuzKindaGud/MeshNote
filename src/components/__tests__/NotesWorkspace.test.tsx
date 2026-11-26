@@ -53,6 +53,7 @@ function makeSyncState(
     logs: [],
     lastSyncAt: null,
     isSyncing: false,
+    syncRevision: 0,
     ...overrides,
   };
 }
@@ -238,6 +239,13 @@ describe('NotesWorkspace UI & Components', () => {
     expect(
       screen.getByRole('heading', { level: 1, name: 'Tiêu đề kiểm thử' })
     ).toBeInTheDocument();
+
+    const textarea = screen.getByLabelText(/Nội dung Markdown/i);
+    expect(textarea.className).toContain('min-h-0');
+    expect(textarea.className).not.toContain('min-h-[280px]');
+    const splitGrid = textarea.parentElement?.parentElement;
+    expect(splitGrid?.className).toContain('grid-rows-2');
+    expect(splitGrid?.className).toContain('lg:grid-rows-1');
   });
 
   it('filters_notes_by_search_query_and_tags', async () => {
@@ -508,5 +516,14 @@ describe('NotesWorkspace UI & Components', () => {
     expect(
       screen.getByRole('button', { name: /Tạo 5 ghi chú mẫu/i })
     ).toBeDisabled();
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.className).toContain('max-h-[90vh]');
+    expect(dialog.className).toContain('flex-col');
+    expect(dialog.className).toContain('overflow-hidden');
+    const scrollableBody = dialog.lastElementChild;
+    expect(scrollableBody?.className).toContain('min-h-0');
+    expect(scrollableBody?.className).toContain('flex-1');
+    expect(scrollableBody?.className).toContain('overflow-y-auto');
   });
 });

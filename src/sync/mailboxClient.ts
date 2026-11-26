@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { decryptJson, encryptJson } from '../crypto/e2ee';
-import type { MeshNoteDB } from '../db/database';
+import {
+  validateFolderWireRecord,
+  validateNoteSnapshot,
+  type MeshNoteDB,
+} from '../db/database';
 import type {
   FolderRecord,
   NoteRecord,
@@ -42,6 +46,7 @@ export interface MailboxClientDeps {
   roomHash: string;
   aesKey: CryptoKey;
   log: SyncLogFn;
+  isStale?: () => boolean;
 }
 
 interface MailboxRow {
@@ -97,20 +102,12 @@ function validateDecryptedPayload(value: unknown): MailboxPayload {
   if (!Array.isArray(value.folders) || !Array.isArray(value.notes)) {
     throw new Error('Decrypted mailbox payload is missing folders or notes');
   }
-  for (const folder of value.folders) {
-    if (!isPlainObject(folder) || typeof folder.id !== 'string') {
-      throw new Error('Invalid folder record in decrypted mailbox payload');
-    }
-  }
-  for (const note of value.notes) {
-    if (
-      !isPlainObject(note) ||
-      typeof note.id !== 'string' ||
-      typeof note.contentHash !== 'string'
-    ) {
-      throw new Error('Invalid note record in decrypted mailbox payload');
-    }
-  }
+  const folders = value.folders.map((folder) =>
+    validateFolderWireRecord(folder, ' in decrypted mailbox payload')
+  );
+  const notes = value.notes.map((note) =>
+    validateNoteSnapshot(note, ' in decrypted mailbox payload')
+  );
   const deviceName =
     typeof value.deviceName === 'string' && value.deviceName.trim().length > 0
       ? value.deviceName
@@ -121,8 +118,8 @@ function validateDecryptedPayload(value: unknown): MailboxPayload {
     type: 'SYNC_PAYLOAD',
     deviceId,
     deviceName,
-    folders: value.folders as FolderWireRecord[],
-    notes: value.notes as NoteSnapshot[],
+    folders,
+    notes,
   };
 }
 
@@ -139,6 +136,7 @@ export class MailboxClient {
   private readonly roomHash: string;
   private readonly aesKey: CryptoKey;
   private readonly log: SyncLogFn;
+  private readonly isStale: () => boolean;
 
   private pushLock: Promise<unknown> = Promise.resolve();
   private pullLock: Promise<unknown> = Promise.resolve();
@@ -151,6 +149,7 @@ export class MailboxClient {
     this.roomHash = deps.roomHash;
     this.aesKey = deps.aesKey;
     this.log = deps.log;
+    this.isStale = deps.isStale ?? (() => false);
   }
 
   private buildPayload(
@@ -247,10 +246,18 @@ export class MailboxClient {
     pushedFolders: number;
     rowCount: number;
   }> {
+    if (this.isStale()) {
+      return { pushedNotes: 0, pushedFolders: 0, rowCount: 0 };
+    }
+
     const [allFolders, allNotes] = await Promise.all([
       this.db.folders.where('syncStatus').equals('pending').toArray(),
       this.db.notes.where('syncStatus').equals('pending').toArray(),
     ]);
+
+    if (this.isStale()) {
+      return { pushedNotes: 0, pushedFolders: 0, rowCount: 0 };
+    }
 
     const pendingFolders = allFolders.filter(
       (f) => f.updatedAt !== f.lastMailboxUpdatedAt
@@ -269,6 +276,10 @@ export class MailboxClient {
     let rowCount = 0;
 
     for (const batch of batches) {
+      if (this.isStale()) {
+        break;
+      }
+
       const payload = this.buildPayload(batch.folders, batch.notes);
       const plaintextBytes = textEncoder.encode(JSON.stringify(payload)).length;
       if (plaintextBytes > MAX_MAILBOX_BATCH_BYTES) {
@@ -284,6 +295,10 @@ export class MailboxClient {
         const errMsg = `Gói mã hóa (${envelope.ciphertext.length} ký tự) vượt quá giới hạn RLS ${MAX_MAILBOX_CIPHERTEXT_CHARS} ký tự.`;
         this.log('error', 'MAILBOX', errMsg);
         throw new Error(errMsg);
+      }
+
+      if (this.isStale()) {
+        break;
       }
 
       const { error } = await this.supabase.from('sync_mailbox').insert({
@@ -302,10 +317,17 @@ export class MailboxClient {
         throw new Error(error.message);
       }
 
+      if (this.isStale()) {
+        return { pushedNotes, pushedFolders, rowCount };
+      }
+
       await this.db.transaction(
         'rw',
         [this.db.folders, this.db.notes],
         async () => {
+          if (this.isStale()) {
+            return;
+          }
           for (const folder of batch.folders) {
             const current = await this.db.folders.get(folder.id);
             if (current && current.updatedAt === folder.updatedAt) {
@@ -330,11 +352,13 @@ export class MailboxClient {
       rowCount += 1;
     }
 
-    this.log(
-      'mailbox',
-      'MAILBOX',
-      `Đã đẩy ${pushedNotes} ghi chú, ${pushedFolders} thư mục vào hộp thư E2EE (${rowCount} gói).`
-    );
+    if (rowCount > 0) {
+      this.log(
+        'mailbox',
+        'MAILBOX',
+        `Đã đẩy ${pushedNotes} ghi chú, ${pushedFolders} thư mục vào hộp thư E2EE (${rowCount} gói).`
+      );
+    }
 
     return { pushedNotes, pushedFolders, rowCount };
   }
@@ -347,6 +371,7 @@ export class MailboxClient {
     processedRows: number;
     skippedCorruptRows: number;
     appliedNoteIds: string[];
+    appliedFolderIds: string[];
     newConflictIds: string[];
   }> {
     const run = this.pullLock.then(() => this.executePullAndDelete());
@@ -358,8 +383,19 @@ export class MailboxClient {
     processedRows: number;
     skippedCorruptRows: number;
     appliedNoteIds: string[];
+    appliedFolderIds: string[];
     newConflictIds: string[];
   }> {
+    if (this.isStale()) {
+      return {
+        processedRows: 0,
+        skippedCorruptRows: 0,
+        appliedNoteIds: [],
+        appliedFolderIds: [],
+        newConflictIds: [],
+      };
+    }
+
     const { data, error } = await this.supabase
       .from('sync_mailbox')
       .select('*')
@@ -376,22 +412,45 @@ export class MailboxClient {
       throw new Error(error.message);
     }
 
+    if (this.isStale()) {
+      return {
+        processedRows: 0,
+        skippedCorruptRows: 0,
+        appliedNoteIds: [],
+        appliedFolderIds: [],
+        newConflictIds: [],
+      };
+    }
+
     const rows = Array.isArray(data) ? (data as MailboxRow[]) : [];
     if (rows.length === 0) {
       return {
         processedRows: 0,
         skippedCorruptRows: 0,
         appliedNoteIds: [],
+        appliedFolderIds: [],
         newConflictIds: [],
       };
     }
 
     const processedRowIds: string[] = [];
     const appliedNoteSet = new Set<string>();
+    const appliedFolderSet = new Set<string>();
     const newConflictSet = new Set<string>();
     let skippedCorruptRows = 0;
 
+    const buildResult = () => ({
+      processedRows: processedRowIds.length,
+      skippedCorruptRows,
+      appliedNoteIds: Array.from(appliedNoteSet),
+      appliedFolderIds: Array.from(appliedFolderSet),
+      newConflictIds: Array.from(newConflictSet),
+    });
+
     for (const row of rows) {
+      if (this.isStale()) {
+        return buildResult();
+      }
       if (
         !row ||
         typeof row.id !== 'string' ||
@@ -425,6 +484,10 @@ export class MailboxClient {
         continue;
       }
 
+      if (this.isStale()) {
+        return buildResult();
+      }
+
       const mergeResult = await mergeIncomingRecords(this.db, {
         remoteDeviceName: payload.deviceName,
         folders: payload.folders,
@@ -435,9 +498,16 @@ export class MailboxClient {
       for (const id of mergeResult.appliedNoteIds) {
         appliedNoteSet.add(id);
       }
+      for (const id of mergeResult.appliedFolderIds) {
+        appliedFolderSet.add(id);
+      }
       for (const id of mergeResult.newConflictIds) {
         newConflictSet.add(id);
       }
+    }
+
+    if (this.isStale()) {
+      return buildResult();
     }
 
     if (processedRowIds.length > 0) {
@@ -462,11 +532,6 @@ export class MailboxClient {
       );
     }
 
-    return {
-      processedRows: processedRowIds.length,
-      skippedCorruptRows,
-      appliedNoteIds: Array.from(appliedNoteSet),
-      newConflictIds: Array.from(newConflictSet),
-    };
+    return buildResult();
   }
 }

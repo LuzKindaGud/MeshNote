@@ -162,4 +162,60 @@ describe('KnowledgeGraphView', () => {
 
     unmount();
   });
+
+  it('observes container resize with ResizeObserver and disconnects on unmount', () => {
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    let resizeCallback: ResizeObserverCallback | null = null;
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    }
+
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    try {
+      const cache: GraphCacheRecord = {
+        id: 'workspace',
+        sourceMode: 'local-fallback',
+        analyzedAt: 1_700_000_000_000,
+        fingerprint: 'fp',
+        nodes: [
+          {
+            id: 'note:n1',
+            label: 'Note 1',
+            type: 'note',
+            noteId: 'n1',
+            weight: 1,
+          },
+        ],
+        edges: [],
+      };
+
+      const { unmount } = render(
+        <KnowledgeGraphView
+          notes={[makeNote({ id: 'n1', title: 'Note 1' })]}
+          folders={[]}
+          graphCache={cache}
+          isAnalyzing={false}
+          onAnalyzeGraph={vi.fn()}
+          onOpenNote={vi.fn()}
+        />
+      );
+
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+      expect(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      }).not.toThrow();
+
+      unmount();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

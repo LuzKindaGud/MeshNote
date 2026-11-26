@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { computeNoteContentHash } from '../crypto/e2ee';
+import type { FolderWireRecord } from '../sync/protocol';
 import type {
   ConflictRecord,
   FolderRecord,
@@ -7,6 +8,7 @@ import type {
   MetaEntry,
   MetaKey,
   NoteRecord,
+  NoteSnapshot,
   PairingMeta,
 } from '../types/index';
 
@@ -108,39 +110,30 @@ async function getPendingOrLocalStatus(
   return pairing !== null ? 'pending' : 'local';
 }
 
-function validateFolderRecord(
+export function validateFolderWireRecord(
   record: unknown,
-  index: number
-): FolderRecord {
+  context = ''
+): FolderWireRecord {
   if (!isPlainObject(record)) {
-    throw new Error(`Invalid folder record at index ${index}`);
+    throw new Error(`Invalid folder record${context}`);
   }
   if (!isNonEmptyString(record.id)) {
-    throw new Error(`Invalid folder.id at index ${index}`);
+    throw new Error(`Invalid folder.id${context}`);
   }
   if (typeof record.name !== 'string') {
-    throw new Error(`Invalid folder.name at index ${index}`);
+    throw new Error(`Invalid folder.name${context}`);
   }
   if (!isNullableString(record.parentId)) {
-    throw new Error(`Invalid folder.parentId at index ${index}`);
+    throw new Error(`Invalid folder.parentId${context}`);
   }
   if (!isFiniteNumber(record.updatedAt)) {
-    throw new Error(`Invalid folder.updatedAt at index ${index}`);
+    throw new Error(`Invalid folder.updatedAt${context}`);
   }
   if (typeof record.updatedBy !== 'string') {
-    throw new Error(`Invalid folder.updatedBy at index ${index}`);
+    throw new Error(`Invalid folder.updatedBy${context}`);
   }
   if (!isNullableFiniteNumber(record.deletedAt)) {
-    throw new Error(`Invalid folder.deletedAt at index ${index}`);
-  }
-  if (
-    typeof record.syncStatus !== 'string' ||
-    !VALID_FOLDER_SYNC_STATUSES.has(record.syncStatus)
-  ) {
-    throw new Error(`Invalid folder.syncStatus at index ${index}`);
-  }
-  if (!isNullableFiniteNumber(record.lastMailboxUpdatedAt)) {
-    throw new Error(`Invalid folder.lastMailboxUpdatedAt at index ${index}`);
+    throw new Error(`Invalid folder.deletedAt${context}`);
   }
 
   return {
@@ -150,63 +143,55 @@ function validateFolderRecord(
     updatedAt: record.updatedAt,
     updatedBy: record.updatedBy,
     deletedAt: record.deletedAt,
-    syncStatus: record.syncStatus as FolderRecord['syncStatus'],
-    lastMailboxUpdatedAt: record.lastMailboxUpdatedAt,
   };
 }
 
-function validateNoteRecord(record: unknown, index: number): NoteRecord {
+export function validateNoteSnapshot(
+  record: unknown,
+  context = ''
+): NoteSnapshot {
   if (!isPlainObject(record)) {
-    throw new Error(`Invalid note record at index ${index}`);
+    throw new Error(`Invalid note record${context}`);
   }
   if (!isNonEmptyString(record.id)) {
-    throw new Error(`Invalid note.id at index ${index}`);
+    throw new Error(`Invalid note.id${context}`);
   }
   if (!isNullableString(record.folderId)) {
-    throw new Error(`Invalid note.folderId at index ${index}`);
+    throw new Error(`Invalid note.folderId${context}`);
   }
   if (typeof record.title !== 'string') {
-    throw new Error(`Invalid note.title at index ${index}`);
+    throw new Error(`Invalid note.title${context}`);
   }
   if (typeof record.content !== 'string') {
-    throw new Error(`Invalid note.content at index ${index}`);
+    throw new Error(`Invalid note.content${context}`);
   }
   if (!isStringArray(record.tags)) {
-    throw new Error(`Invalid note.tags at index ${index}`);
+    throw new Error(`Invalid note.tags${context}`);
   }
   if (
     !isFiniteNumber(record.version) ||
     !Number.isInteger(record.version) ||
     record.version < 1
   ) {
-    throw new Error(`Invalid note.version at index ${index}`);
+    throw new Error(`Invalid note.version${context}`);
   }
   if (!isNonEmptyString(record.contentHash)) {
-    throw new Error(`Invalid note.contentHash at index ${index}`);
+    throw new Error(`Invalid note.contentHash${context}`);
   }
   if (!isNullableString(record.baseHash)) {
-    throw new Error(`Invalid note.baseHash at index ${index}`);
+    throw new Error(`Invalid note.baseHash${context}`);
   }
   if (!isStringArray(record.ancestorHashes)) {
-    throw new Error(`Invalid note.ancestorHashes at index ${index}`);
-  }
-  if (!isNullableString(record.lastMailboxHash)) {
-    throw new Error(`Invalid note.lastMailboxHash at index ${index}`);
+    throw new Error(`Invalid note.ancestorHashes${context}`);
   }
   if (!isFiniteNumber(record.updatedAt)) {
-    throw new Error(`Invalid note.updatedAt at index ${index}`);
+    throw new Error(`Invalid note.updatedAt${context}`);
   }
   if (typeof record.updatedBy !== 'string') {
-    throw new Error(`Invalid note.updatedBy at index ${index}`);
+    throw new Error(`Invalid note.updatedBy${context}`);
   }
   if (!isNullableFiniteNumber(record.deletedAt)) {
-    throw new Error(`Invalid note.deletedAt at index ${index}`);
-  }
-  if (
-    typeof record.syncStatus !== 'string' ||
-    !VALID_NOTE_SYNC_STATUSES.has(record.syncStatus)
-  ) {
-    throw new Error(`Invalid note.syncStatus at index ${index}`);
+    throw new Error(`Invalid note.deletedAt${context}`);
   }
 
   return {
@@ -218,12 +203,56 @@ function validateNoteRecord(record: unknown, index: number): NoteRecord {
     version: record.version,
     contentHash: record.contentHash,
     baseHash: record.baseHash,
-    ancestorHashes: record.ancestorHashes.slice(-MAX_ANCESTOR_HASHES),
-    lastMailboxHash: record.lastMailboxHash,
+    ancestorHashes: [...record.ancestorHashes],
     updatedAt: record.updatedAt,
     updatedBy: record.updatedBy,
     deletedAt: record.deletedAt,
-    syncStatus: record.syncStatus as NoteRecord['syncStatus'],
+  };
+}
+
+function validateFolderRecord(
+  record: unknown,
+  index: number
+): FolderRecord {
+  const context = ` at index ${index}`;
+  const wire = validateFolderWireRecord(record, context);
+  const raw = record as Record<string, unknown>;
+  if (
+    typeof raw.syncStatus !== 'string' ||
+    !VALID_FOLDER_SYNC_STATUSES.has(raw.syncStatus)
+  ) {
+    throw new Error(`Invalid folder.syncStatus${context}`);
+  }
+  if (!isNullableFiniteNumber(raw.lastMailboxUpdatedAt)) {
+    throw new Error(`Invalid folder.lastMailboxUpdatedAt${context}`);
+  }
+
+  return {
+    ...wire,
+    syncStatus: raw.syncStatus as FolderRecord['syncStatus'],
+    lastMailboxUpdatedAt: raw.lastMailboxUpdatedAt,
+  };
+}
+
+function validateNoteRecord(record: unknown, index: number): NoteRecord {
+  const context = ` at index ${index}`;
+  const snapshot = validateNoteSnapshot(record, context);
+  const raw = record as Record<string, unknown>;
+  if (!isNullableString(raw.lastMailboxHash)) {
+    throw new Error(`Invalid note.lastMailboxHash${context}`);
+  }
+  if (
+    typeof raw.syncStatus !== 'string' ||
+    !VALID_NOTE_SYNC_STATUSES.has(raw.syncStatus)
+  ) {
+    throw new Error(`Invalid note.syncStatus${context}`);
+  }
+
+  return {
+    ...snapshot,
+    ancestorHashes: snapshot.ancestorHashes.slice(-MAX_ANCESTOR_HASHES),
+    lastMailboxHash: raw.lastMailboxHash,
+    syncStatus: raw.syncStatus as NoteRecord['syncStatus'],
   };
 }
 
@@ -617,18 +646,40 @@ export async function importWorkspaceJson(
 
   await database.transaction(
     'rw',
-    [database.folders, database.notes, database.conflicts, database.graphCache],
+    [
+      database.folders,
+      database.notes,
+      database.conflicts,
+      database.graphCache,
+      database.meta,
+    ],
     async () => {
+      const pairingEntry = await database.meta.get('pairing');
+      const isPaired =
+        pairingEntry?.key === 'pairing' && pairingEntry.value !== null;
+      const syncStatus: 'pending' | 'local' = isPaired ? 'pending' : 'local';
+
+      const normalizedFolders: FolderRecord[] = backup.folders.map((folder) => ({
+        ...folder,
+        syncStatus,
+        lastMailboxUpdatedAt: null,
+      }));
+      const normalizedNotes: NoteRecord[] = backup.notes.map((note) => ({
+        ...note,
+        syncStatus,
+        lastMailboxHash: null,
+      }));
+
       await database.folders.clear();
       await database.notes.clear();
       await database.conflicts.clear();
       await database.graphCache.clear();
 
-      if (backup.folders.length > 0) {
-        await database.folders.bulkPut(backup.folders);
+      if (normalizedFolders.length > 0) {
+        await database.folders.bulkPut(normalizedFolders);
       }
-      if (backup.notes.length > 0) {
-        await database.notes.bulkPut(backup.notes);
+      if (normalizedNotes.length > 0) {
+        await database.notes.bulkPut(normalizedNotes);
       }
     }
   );

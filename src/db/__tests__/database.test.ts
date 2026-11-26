@@ -227,6 +227,102 @@ describe('MeshNoteDB repository', () => {
     expect(restoredNotes[0].title).toBe('Ghi chú Backup');
   });
 
+  it('normalizes_conflict_and_mailbox_watermarks_on_importWorkspaceJson', async () => {
+    const sourceDb = createTestDb();
+    await setPairing(
+      {
+        pairingCode: '23456-789AB',
+        roomHash: 'a'.repeat(64),
+        pairedAt: 1000,
+        autoSync: true,
+      },
+      sourceDb
+    );
+    const folder = await createFolder('Backup Folder', sourceDb);
+    const note = await createNote(
+      { folderId: folder.id, title: 'Conflict Backup', content: 'Body' },
+      sourceDb
+    );
+    await sourceDb.folders.update(folder.id, {
+      syncStatus: 'synced',
+      lastMailboxUpdatedAt: folder.updatedAt,
+    });
+    await sourceDb.notes.update(note.id, {
+      syncStatus: 'conflict',
+      lastMailboxHash: note.contentHash,
+    });
+    const backupJson = await exportWorkspaceJson(sourceDb);
+
+    // Case 1: Importing into a paired DB resets orphaned 'conflict' -> 'pending' and clears mailbox watermarks
+    const pairedTargetDb = createTestDb();
+    await setPairing(
+      {
+        pairingCode: '34567-89ABC',
+        roomHash: 'b'.repeat(64),
+        pairedAt: 2000,
+        autoSync: true,
+      },
+      pairedTargetDb
+    );
+    await pairedTargetDb.conflicts.put({
+      id: 'old-conflict',
+      noteId: 'old-note',
+      remoteDeviceName: 'Peer',
+      detectedAt: 1000,
+      localSnapshot: {
+        id: 'old-note',
+        folderId: null,
+        title: 'Old',
+        content: 'Old',
+        tags: [],
+        version: 1,
+        contentHash: 'h1',
+        baseHash: null,
+        ancestorHashes: [],
+        updatedAt: 1000,
+        updatedBy: 'dev',
+        deletedAt: null,
+      },
+      remoteSnapshot: {
+        id: 'old-note',
+        folderId: null,
+        title: 'Old R',
+        content: 'Old R',
+        tags: [],
+        version: 1,
+        contentHash: 'h2',
+        baseHash: null,
+        ancestorHashes: [],
+        updatedAt: 1000,
+        updatedBy: 'dev2',
+        deletedAt: null,
+      },
+    });
+
+    await importWorkspaceJson(backupJson, pairedTargetDb);
+    expect(await pairedTargetDb.conflicts.count()).toBe(0);
+    expect(await pairedTargetDb.folders.get(folder.id)).toMatchObject({
+      syncStatus: 'pending',
+      lastMailboxUpdatedAt: null,
+    });
+    expect(await pairedTargetDb.notes.get(note.id)).toMatchObject({
+      syncStatus: 'pending',
+      lastMailboxHash: null,
+    });
+
+    // Case 2: Importing into an unpaired DB normalizes everything to 'local'
+    const unpairedTargetDb = createTestDb();
+    await importWorkspaceJson(backupJson, unpairedTargetDb);
+    expect(await unpairedTargetDb.folders.get(folder.id)).toMatchObject({
+      syncStatus: 'local',
+      lastMailboxUpdatedAt: null,
+    });
+    expect(await unpairedTargetDb.notes.get(note.id)).toMatchObject({
+      syncStatus: 'local',
+      lastMailboxHash: null,
+    });
+  });
+
   it('seeds_5_sample_notes_with_wikilinks_and_tags', async () => {
     const testDb = createTestDb();
 

@@ -17,6 +17,7 @@ function makeSyncState(
     logs: [],
     lastSyncAt: null,
     isSyncing: false,
+    syncRevision: 0,
     ...overrides,
   };
 }

@@ -288,6 +288,7 @@ export function KnowledgeGraphView({
     ];
 
     let cyInstance: Core | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     try {
       setRenderError(null);
       cyInstance = cytoscape({
@@ -319,6 +320,15 @@ export function KnowledgeGraphView({
       layout.run();
 
       cyRef.current = cyInstance;
+
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          if (cyInstance && cyRef.current === cyInstance) {
+            cyInstance.resize();
+          }
+        });
+        resizeObserver.observe(container);
+      }
     } catch (err) {
       setRenderError(
         err instanceof Error
@@ -329,6 +339,8 @@ export function KnowledgeGraphView({
     }
 
     return () => {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       layoutRef.current?.stop();
       layoutRef.current = null;
       if (cyInstance) {

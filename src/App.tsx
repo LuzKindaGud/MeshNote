@@ -44,6 +44,7 @@ const INITIAL_SYNC_STATE: SyncCoordinatorState = {
   logs: [],
   lastSyncAt: null,
   isSyncing: false,
+  syncRevision: 0,
 };
 
 function pickFallbackSelectedNoteId(
@@ -209,6 +210,7 @@ export function App() {
       );
 
     const marker = [
+      syncState.syncRevision,
       syncState.lastSyncAt ?? 'none',
       syncState.conflictCount,
       syncState.mode,
@@ -226,6 +228,7 @@ export function App() {
       void refreshWorkspace();
     }
   }, [
+    syncState.syncRevision,
     syncState.lastSyncAt,
     syncState.conflictCount,
     syncState.mode,

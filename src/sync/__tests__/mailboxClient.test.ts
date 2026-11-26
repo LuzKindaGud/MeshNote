@@ -543,4 +543,269 @@ describe('MailboxClient', () => {
     expect((await db.notes.get(validNote.id))?.content).toBe('Dữ liệu sạch');
     expect(logs.some((l) => l.level === 'warn')).toBe(true);
   });
+
+  it('skips_malformed_decrypted_payloads_missing_tags_or_fields_while_merging_valid_rows', async () => {
+    const db = createTestDb();
+    const pairingCode = '56789-ABCDE';
+    const roomHash = await deriveRoomHash(pairingCode);
+    const aesKey = await deriveAesKey(pairingCode);
+
+    const senderDb = createTestDb();
+    const validNote = await createNote(
+      { title: 'Valid Row', content: 'Clean content', tags: ['ok'] },
+      senderDb
+    );
+
+    const badTagsEnv = await encryptJson(aesKey, {
+      type: 'SYNC_PAYLOAD',
+      deviceId: 'device-b',
+      deviceName: 'Peer B',
+      folders: [],
+      notes: [
+        {
+          id: 'bad-note-tags',
+          folderId: null,
+          title: 'Bad',
+          content: 'Bad',
+          tags: 'not-an-array',
+          version: 1,
+          contentHash: 'hash-bad',
+          baseHash: null,
+          ancestorHashes: [],
+          updatedAt: 1000,
+          updatedBy: 'device-b',
+          deletedAt: null,
+        },
+      ],
+    });
+
+    const badFolderEnv = await encryptJson(aesKey, {
+      type: 'SYNC_PAYLOAD',
+      deviceId: 'device-b',
+      deviceName: 'Peer B',
+      folders: [
+        {
+          id: 'bad-folder',
+          name: 'Broken',
+          parentId: null,
+          updatedAt: 'not-a-number',
+          updatedBy: 'device-b',
+          deletedAt: null,
+        },
+      ],
+      notes: [],
+    });
+
+    const badAncestorsEnv = await encryptJson(aesKey, {
+      type: 'SYNC_PAYLOAD',
+      deviceId: 'device-b',
+      deviceName: 'Peer B',
+      folders: [],
+      notes: [
+        {
+          id: 'bad-note-ancestors',
+          folderId: null,
+          title: 'Bad Anc',
+          content: 'Bad',
+          tags: [],
+          version: 1,
+          contentHash: 'hash-bad-2',
+          baseHash: null,
+          ancestorHashes: [123],
+          updatedAt: 1000,
+          updatedBy: 'device-b',
+          deletedAt: null,
+        },
+      ],
+    });
+
+    const validEnv = await encryptJson(aesKey, {
+      type: 'SYNC_PAYLOAD',
+      deviceId: 'device-b',
+      deviceName: 'Peer B',
+      folders: [],
+      notes: [
+        {
+          id: validNote.id,
+          folderId: validNote.folderId,
+          title: validNote.title,
+          content: validNote.content,
+          tags: validNote.tags,
+          version: validNote.version,
+          contentHash: validNote.contentHash,
+          baseHash: validNote.baseHash,
+          ancestorHashes: validNote.ancestorHashes,
+          updatedAt: validNote.updatedAt,
+          updatedBy: validNote.updatedBy,
+          deletedAt: validNote.deletedAt,
+        },
+      ],
+    } satisfies MailboxPayload);
+
+    const mock = createMockMailboxSupabase([
+      {
+        id: 'row-bad-tags',
+        room_hash: roomHash,
+        sender_id: 'device-b',
+        iv: badTagsEnv.iv,
+        ciphertext: badTagsEnv.ciphertext,
+        created_at: '2026-11-26T10:00:00.000Z',
+      },
+      {
+        id: 'row-bad-folder',
+        room_hash: roomHash,
+        sender_id: 'device-b',
+        iv: badFolderEnv.iv,
+        ciphertext: badFolderEnv.ciphertext,
+        created_at: '2026-11-26T10:00:01.000Z',
+      },
+      {
+        id: 'row-bad-ancestors',
+        room_hash: roomHash,
+        sender_id: 'device-b',
+        iv: badAncestorsEnv.iv,
+        ciphertext: badAncestorsEnv.ciphertext,
+        created_at: '2026-11-26T10:00:02.000Z',
+      },
+      {
+        id: 'row-valid',
+        room_hash: roomHash,
+        sender_id: 'device-b',
+        iv: validEnv.iv,
+        ciphertext: validEnv.ciphertext,
+        created_at: '2026-11-26T10:00:03.000Z',
+      },
+    ]);
+
+    const client = new MailboxClient({
+      supabase: mock.supabase,
+      db,
+      deviceId: 'device-a',
+      deviceName: 'Laptop A',
+      roomHash,
+      aesKey,
+      log: () => {},
+    });
+
+    const pullRes = await client.pullAndDelete();
+    expect(pullRes.processedRows).toBe(1);
+    expect(pullRes.skippedCorruptRows).toBe(3);
+    expect(pullRes.appliedNoteIds).toEqual([validNote.id]);
+    expect(mock.deleteCalls).toEqual([{ column: 'id', values: ['row-valid'] }]);
+    expect(mock.rows.map((r) => r.id)).toEqual([
+      'row-bad-tags',
+      'row-bad-folder',
+      'row-bad-ancestors',
+    ]);
+    expect((await db.notes.get(validNote.id))?.title).toBe('Valid Row');
+  });
+
+  it('aborts_pullAndDelete_and_pushPending_cleanly_when_isStale_flips_mid_flight', async () => {
+    const db = createTestDb();
+    const pairingCode = '6789A-BCDEF';
+    const roomHash = await deriveRoomHash(pairingCode);
+    const aesKey = await deriveAesKey(pairingCode);
+
+    const senderDb = createTestDb();
+    const remoteNote = await createNote(
+      { title: 'Remote Stale', content: 'Should not merge' },
+      senderDb
+    );
+    const remoteEnv = await encryptJson(aesKey, {
+      type: 'SYNC_PAYLOAD',
+      deviceId: 'device-b',
+      deviceName: 'Peer B',
+      folders: [],
+      notes: [
+        {
+          id: remoteNote.id,
+          folderId: remoteNote.folderId,
+          title: remoteNote.title,
+          content: remoteNote.content,
+          tags: remoteNote.tags,
+          version: remoteNote.version,
+          contentHash: remoteNote.contentHash,
+          baseHash: remoteNote.baseHash,
+          ancestorHashes: remoteNote.ancestorHashes,
+          updatedAt: remoteNote.updatedAt,
+          updatedBy: remoteNote.updatedBy,
+          deletedAt: remoteNote.deletedAt,
+        },
+      ],
+    } satisfies MailboxPayload);
+
+    let stale = false;
+    let deleteCalled = false;
+    const mockSupabase: MailboxSupabaseLike = {
+      from() {
+        return {
+          select: () => {
+            const builder = {
+              eq: () => builder,
+              neq: () => builder,
+              order: async () => {
+                // Flip stale after select completes (before decrypt/merge)
+                stale = true;
+                return {
+                  data: [
+                    {
+                      id: 'row-stale-1',
+                      room_hash: roomHash,
+                      sender_id: 'device-b',
+                      iv: remoteEnv.iv,
+                      ciphertext: remoteEnv.ciphertext,
+                      created_at: '2026-11-26T10:00:00.000Z',
+                    },
+                  ],
+                  error: null,
+                };
+              },
+            };
+            return builder;
+          },
+          delete: () => ({
+            in: async () => {
+              deleteCalled = true;
+              return { data: null, error: null };
+            },
+          }),
+          insert: async () => {
+            // Flip stale during insert before stamping lastMailboxHash
+            stale = true;
+            return { data: null, error: null };
+          },
+        };
+      },
+    };
+
+    const client = new MailboxClient({
+      supabase: mockSupabase,
+      db,
+      deviceId: 'device-a',
+      deviceName: 'Laptop A',
+      roomHash,
+      aesKey,
+      log: () => {},
+      isStale: () => stale,
+    });
+
+    const pullRes = await client.pullAndDelete();
+    expect(pullRes.processedRows).toBe(0);
+    expect(pullRes.appliedNoteIds).toEqual([]);
+    expect(await db.notes.get(remoteNote.id)).toBeUndefined();
+    expect(deleteCalled).toBe(false);
+
+    // Also test pushPending flipping stale during insert -> must not stamp lastMailboxHash
+    stale = false;
+    await setPairing(
+      { pairingCode, roomHash, pairedAt: 1000, autoSync: true },
+      db
+    );
+    const localNote = await createNote(
+      { title: 'Pending', content: 'Wait' },
+      db
+    );
+    await client.pushPending();
+    expect((await db.notes.get(localNote.id))?.lastMailboxHash).toBeNull();
+  });
 });

@@ -1,8 +1,12 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
-import { db, getPairing } from '../db/database';
+import { createNote, db, getPairing, setPairing } from '../db/database';
+import {
+  SyncCoordinator,
+  type SyncCoordinatorState,
+} from '../sync/syncCoordinator';
 
 describe('App integration', () => {
   beforeEach(async () => {
@@ -58,5 +62,65 @@ describe('App integration', () => {
       expect(pairing?.pairingCode).toBe('A3K9M-2P7QX');
       expect(window.location.hash).toBe('');
     });
+  });
+
+  it('refreshes workspace UI when syncRevision increments on P2P SYNC_ACK without changing lastSyncAt', async () => {
+    await setPairing(
+      {
+        pairingCode: 'A3K9M-2P7QX',
+        roomHash: 'a'.repeat(64),
+        pairedAt: 1000,
+        autoSync: true,
+      },
+      db
+    );
+    const note = await createNote(
+      { title: 'Pending Sync Note', content: 'Body' },
+      db
+    );
+    expect(note.syncStatus).toBe('pending');
+
+    let capturedListener: ((state: SyncCoordinatorState) => void) | null = null;
+    let latestState: SyncCoordinatorState | null = null;
+    const origSubscribe = SyncCoordinator.prototype.subscribe;
+    const spy = vi
+      .spyOn(SyncCoordinator.prototype, 'subscribe')
+      .mockImplementation(function (this: SyncCoordinator, listener) {
+        const wrapped = (state: SyncCoordinatorState) => {
+          latestState = state;
+          listener(state);
+        };
+        capturedListener = wrapped;
+        return origSubscribe.call(this, wrapped);
+      });
+
+    try {
+      const { unmount } = render(<App />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Đang chờ đồng bộ')).toBeInTheDocument();
+        expect(latestState?.pairing?.pairingCode).toBe('A3K9M-2P7QX');
+      });
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        await db.notes.update(note.id, {
+          baseHash: note.contentHash,
+          syncStatus: 'synced',
+        });
+        capturedListener?.({
+          ...latestState!,
+          syncRevision: (latestState?.syncRevision ?? 0) + 1,
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Đã đồng bộ')).toBeInTheDocument();
+      });
+
+      unmount();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

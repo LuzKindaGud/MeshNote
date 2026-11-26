@@ -13,7 +13,9 @@ const MAX_ANCESTOR_HASHES = 30;
 
 export interface MergeResult {
   appliedNoteIds: string[];
+  appliedFolderIds: string[];
   syncedHashes: Record<string, string>;
+  syncedFolderVersions: Record<string, number>;
   newConflictIds: string[];
   skippedStaleIds: string[];
 }
@@ -108,7 +110,7 @@ function shouldRemoteFolderWin(
 async function mergeFolder(
   database: MeshNoteDB,
   remote: FolderWireRecord
-): Promise<void> {
+): Promise<{ applied: boolean; syncedUpdatedAt: number | null }> {
   const local = await database.folders.get(remote.id);
 
   if (!local) {
@@ -122,7 +124,7 @@ async function mergeFolder(
       syncStatus: 'synced',
       lastMailboxUpdatedAt: null,
     });
-    return;
+    return { applied: true, syncedUpdatedAt: remote.updatedAt };
   }
 
   if (shouldRemoteFolderWin(local, remote)) {
@@ -136,7 +138,7 @@ async function mergeFolder(
       syncStatus: 'synced',
       lastMailboxUpdatedAt: local.lastMailboxUpdatedAt,
     });
-    return;
+    return { applied: true, syncedUpdatedAt: remote.updatedAt };
   }
 
   const isExactDuplicate =
@@ -146,12 +148,18 @@ async function mergeFolder(
     remote.parentId === local.parentId &&
     remote.deletedAt === local.deletedAt;
 
-  if (isExactDuplicate && local.syncStatus !== 'synced') {
-    await database.folders.put({
-      ...local,
-      syncStatus: 'synced',
-    });
+  if (isExactDuplicate) {
+    if (local.syncStatus !== 'synced') {
+      await database.folders.put({
+        ...local,
+        syncStatus: 'synced',
+      });
+      return { applied: true, syncedUpdatedAt: remote.updatedAt };
+    }
+    return { applied: false, syncedUpdatedAt: remote.updatedAt };
   }
+
+  return { applied: false, syncedUpdatedAt: null };
 }
 
 /**
@@ -167,16 +175,24 @@ export async function mergeIncomingRecords(
   }
 ): Promise<MergeResult> {
   const appliedNoteIds = new Set<string>();
+  const appliedFolderIds = new Set<string>();
   const skippedStaleIds = new Set<string>();
   const newConflictIds = new Set<string>();
   const syncedHashes: Record<string, string> = {};
+  const syncedFolderVersions: Record<string, number> = {};
 
   await database.transaction(
     'rw',
     [database.folders, database.notes, database.conflicts],
     async () => {
       for (const remoteFolder of payload.folders) {
-        await mergeFolder(database, remoteFolder);
+        const folderRes = await mergeFolder(database, remoteFolder);
+        if (folderRes.applied) {
+          appliedFolderIds.add(remoteFolder.id);
+        }
+        if (folderRes.syncedUpdatedAt !== null) {
+          syncedFolderVersions[remoteFolder.id] = folderRes.syncedUpdatedAt;
+        }
       }
 
       for (const remote of payload.notes) {
@@ -268,7 +284,9 @@ export async function mergeIncomingRecords(
 
   return {
     appliedNoteIds: Array.from(appliedNoteIds),
+    appliedFolderIds: Array.from(appliedFolderIds),
     syncedHashes,
+    syncedFolderVersions,
     newConflictIds: Array.from(newConflictIds),
     skippedStaleIds: Array.from(skippedStaleIds),
   };

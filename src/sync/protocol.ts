@@ -46,6 +46,7 @@ export type SyncWireMessage =
   | {
       type: 'SYNC_ACK';
       syncedNoteHashes: Record<string, string>;
+      syncedFolderVersions?: Record<string, number>;
     };
 
 export interface WireChunkFrame {
