@@ -46,6 +46,7 @@ export interface NotesWorkspaceProps {
     targetTitle: string,
     currentFolderId: string | null
   ) => void | Promise<unknown>;
+  initialMobileView?: 'list' | 'editor';
   onMobileEditorChange?: (isOpen: boolean) => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSeedSampleNotes: () => void | number | Promise<unknown>;
@@ -121,6 +122,7 @@ export function NotesWorkspace({
   onRestoreNote,
   onPurgeNote,
   onOpenOrCreateWikilink,
+  initialMobileView = 'list',
   onMobileEditorChange,
   searchInputRef,
   onSeedSampleNotes,
@@ -135,7 +137,11 @@ export function NotesWorkspace({
   >(null);
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [mobileView, setMobileView] = useState<'list' | 'editor'>('list');
+  const [mobileView, setMobileView] = useState<'list' | 'editor'>(() =>
+    initialMobileView === 'editor' && selectedNoteId !== null
+      ? 'editor'
+      : 'list'
+  );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
@@ -387,7 +393,7 @@ export function NotesWorkspace({
           {isCreatingFolder && (
             <form
               onSubmit={handleCreateFolderSubmit}
-              className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] p-1.5"
+              className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] p-1.5 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/30"
             >
               <input
                 type="text"
@@ -452,7 +458,7 @@ export function NotesWorkspace({
                       onSubmit={(event) =>
                         handleRenameFolderSubmit(event, folder.id)
                       }
-                      className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] p-1"
+                      className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] p-1 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/30"
                     >
                       <input
                         type="text"
@@ -664,7 +670,7 @@ export function NotesWorkspace({
                     : 'Tìm kiếm ghi chú...'
                 }
                 aria-label="Tìm kiếm ghi chú"
-                className="min-h-[44px] w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-1.5 pl-8 pr-3 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:bg-[var(--bg-primary)] focus:outline-none md:min-h-[36px]"
+                className="min-h-[44px] w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-1.5 pl-8 pr-3 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--accent)] focus:bg-[var(--bg-primary)] focus:ring-2 focus:ring-[var(--accent)]/30 md:min-h-[36px]"
               />
             </div>
 

@@ -206,4 +206,84 @@ describe('App integration', () => {
       expect(searchInput).toHaveFocus();
     });
   });
+
+  it('opens target note directly in mobile editor when clicking "Mở ghi chú" from Knowledge Graph', async () => {
+    const user = userEvent.setup();
+    const noteA = await createNote(
+      { title: 'Alpha Note', content: 'Nội dung Alpha' },
+      db
+    );
+    const noteB = await createNote(
+      { title: 'Beta Graph Target', content: 'Nội dung Beta từ đồ thị' },
+      db
+    );
+    await db.graphCache.put({
+      id: 'workspace',
+      nodes: [
+        {
+          id: `note:${noteA.id}`,
+          label: noteA.title,
+          type: 'note',
+          noteId: noteA.id,
+          weight: 2,
+        },
+        {
+          id: `note:${noteB.id}`,
+          label: noteB.title,
+          type: 'note',
+          noteId: noteB.id,
+          weight: 3,
+        },
+      ],
+      edges: [
+        {
+          id: 'edge-ab',
+          source: `note:${noteA.id}`,
+          target: `note:${noteB.id}`,
+          label: 'liên kết',
+        },
+      ],
+      sourceMode: 'local-fallback',
+      fallbackReason: 'NO_API_KEY',
+      analyzedAt: Date.now(),
+      fingerprint: 'test-fp',
+    });
+
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole('tab', { name: /Đồ thị tri thức/i })
+    );
+
+    const targetNodeButton = await screen.findByRole('button', {
+      name: /Beta Graph Target/i,
+    });
+    await user.click(targetNodeButton);
+
+    const openNoteButtons = await screen.findAllByRole('button', {
+      name: /Mở ghi chú/i,
+    });
+    await user.click(openNoteButtons[0]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByDisplayValue('Beta Graph Target')
+      ).toBeInTheDocument();
+      // Mobile full-screen editor hides MobileBottomNav and collapses TopBar on < md
+      expect(
+        screen.queryByRole('navigation', { name: /Điều hướng di động/i })
+      ).not.toBeInTheDocument();
+    });
+
+    const backButton = screen.getByRole('button', {
+      name: /Quay lại/i,
+    });
+    await user.click(backButton);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('navigation', { name: /Điều hướng di động/i })
+      ).toBeInTheDocument();
+    });
+  });
 });

@@ -270,7 +270,7 @@ export function SettingsModal({
                 value={draftDeviceName}
                 onChange={(event) => setDraftDeviceName(event.target.value)}
                 placeholder="Ví dụ: Laptop-VKU"
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:bg-[var(--bg-primary)] focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--accent)] focus:bg-[var(--bg-primary)] focus:ring-2 focus:ring-[var(--accent)]/30"
               />
             </div>
 
@@ -288,7 +288,7 @@ export function SettingsModal({
                   value={draftGeminiKey}
                   onChange={(event) => setDraftGeminiKey(event.target.value)}
                   placeholder="AIza..."
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2 pl-3 pr-11 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:bg-[var(--bg-primary)] focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2 pl-3 pr-11 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--accent)] focus:bg-[var(--bg-primary)] focus:ring-2 focus:ring-[var(--accent)]/30"
                 />
                 <button
                   type="button"

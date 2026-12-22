@@ -807,7 +807,7 @@ export function MarkdownEditor({
                   folderId: event.target.value || null,
                 })
               }
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-1 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:outline-none"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-1 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/30"
             >
               <option value="">Không có thư mục</option>
               {activeFolders.map((folder) => (
@@ -864,7 +864,7 @@ export function MarkdownEditor({
                 onChange={(event) => setTagDraft(event.target.value)}
                 placeholder="Thêm #tag..."
                 aria-label="Thêm thẻ"
-                className="w-28 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 py-1 text-xs text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:bg-[var(--bg-primary)] focus:outline-none"
+                className="w-28 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 py-1 text-xs text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--accent)] focus:bg-[var(--bg-primary)] focus:ring-2 focus:ring-[var(--accent)]/30"
               />
               <button
                 type="submit"

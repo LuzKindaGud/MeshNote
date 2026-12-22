@@ -13,6 +13,9 @@ import type { GraphCacheRecord } from './types/index';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('notes');
+  const [notesInitialMobileView, setNotesInitialMobileView] = useState<
+    'list' | 'editor'
+  >('list');
   const [isMobileEditorOpen, setIsMobileEditorOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [syncModalInitialTab, setSyncModalInitialTab] =
@@ -86,6 +89,7 @@ export function App() {
   setGraphCacheRef.current = setGraphCache;
 
   const handleTabChange = useCallback((tab: WorkspaceTab) => {
+    setNotesInitialMobileView('list');
     setActiveTab(tab);
     if (tab !== 'notes') {
       setIsMobileEditorOpen(false);
@@ -95,6 +99,7 @@ export function App() {
   const handleOpenNoteFromGraph = useCallback(
     (noteId: string) => {
       setSelectedNoteId(noteId);
+      setNotesInitialMobileView('editor');
       setActiveTab('notes');
     },
     [setSelectedNoteId]
@@ -123,6 +128,7 @@ export function App() {
         event.preventDefault();
         if (activeTab !== 'notes') {
           pendingSearchFocusRef.current = true;
+          setNotesInitialMobileView('list');
           setActiveTab('notes');
         } else {
           searchInputRef.current?.focus();
@@ -168,6 +174,7 @@ export function App() {
             onRestoreNote={handleRestoreNote}
             onPurgeNote={handlePurgeNote}
             onOpenOrCreateWikilink={handleOpenOrCreateWikilink}
+            initialMobileView={notesInitialMobileView}
             onMobileEditorChange={setIsMobileEditorOpen}
             searchInputRef={searchInputRef}
             onSeedSampleNotes={handleSeedSampleNotes}
