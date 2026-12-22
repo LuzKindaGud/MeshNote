@@ -873,7 +873,7 @@ export function MarkdownEditor({
                     onClick={() => setMode(itemMode)}
                     className={`${
                       desktopOnly ? 'hidden lg:inline-flex' : 'inline-flex'
-                    } btn-press min-h-[34px] items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium md:min-h-[28px] md:rounded-md md:px-2.5 sm:text-sm ${
+                    } btn-press min-h-[34px] items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-200 ease-[var(--ease-out)] md:min-h-[28px] md:rounded-md md:px-2.5 sm:text-sm ${
                       isActive
                         ? 'border-[var(--border-subtle)]/80 bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-xs'
                         : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -942,7 +942,11 @@ export function MarkdownEditor({
         </div>
       </div>
 
-      {/* Editorial Title & Metadata Block */}
+      {/* Editorial Title & Metadata Block + Main Canvas (fade softly per note) */}
+      <div
+        key={note.id}
+        className="animate-content-fade flex min-h-0 flex-1 flex-col"
+      >
       <div className="shrink-0 space-y-2.5 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-primary)] px-4 pb-3.5 pt-4 sm:px-6 md:py-3">
         <input
           type="text"
@@ -1174,7 +1178,11 @@ export function MarkdownEditor({
         {(effectiveMode === 'preview' || effectiveMode === 'split') && (() => {
           checkboxCounterRef.current = 0;
           return (
-          <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--bg-primary)] p-4 sm:p-6">
+          <div
+            className={`min-h-0 flex-1 overflow-y-auto bg-[var(--bg-primary)] p-4 sm:p-6 ${
+              effectiveMode === 'preview' ? 'animate-content-fade' : ''
+            }`}
+          >
             <div className="prose-measure mx-auto w-full">
               {note.content.trim().length > 0 ? (
                 <ReactMarkdown
@@ -1246,6 +1254,7 @@ export function MarkdownEditor({
           </div>
           );
         })()}
+      </div>
       </div>
 
       {/* Mobile Quick Block Insert Bar (Phone 2 inspired) */}

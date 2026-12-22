@@ -113,14 +113,16 @@ export function TopBar({
       } h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 text-[var(--text-normal)] sm:px-4`}
     >
       <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-        <div className="flex shrink-0 items-center gap-2">
-          <span
+        <div className="group flex shrink-0 items-center gap-2.5">
+          <img
+            src="/favicon.svg"
+            alt=""
             aria-hidden="true"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-solid)] text-xs font-bold text-[var(--accent-solid-fg)]"
-          >
-            M
-          </span>
-          <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-normal)]">
+            width={28}
+            height={28}
+            className="h-7 w-7 shrink-0 rounded-lg shadow-[0_1px_3px_rgba(18,19,24,0.18)] ring-1 ring-black/10 transition-transform duration-200 ease-[var(--ease-out)] group-hover:scale-105 dark:ring-white/10"
+          />
+          <span className="font-brand whitespace-nowrap text-[16px] font-bold tracking-[-0.025em] text-[var(--text-normal)]">
             MeshNote
           </span>
         </div>
@@ -135,7 +137,7 @@ export function TopBar({
             role="tab"
             aria-selected={activeTab === 'notes'}
             onClick={() => onTabChange('notes')}
-            className={`btn-press inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium ${
+            className={`btn-press inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-200 ease-[var(--ease-out)] ${
               activeTab === 'notes'
                 ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[0_1px_2px_rgba(18,19,24,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.3)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -155,7 +157,7 @@ export function TopBar({
             role="tab"
             aria-selected={activeTab === 'graph'}
             onClick={() => onTabChange('graph')}
-            className={`btn-press inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium ${
+            className={`btn-press inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-200 ease-[var(--ease-out)] ${
               activeTab === 'graph'
                 ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[0_1px_2px_rgba(18,19,24,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.3)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -221,7 +223,9 @@ export function TopBar({
           onClick={onOpenSettings}
           aria-label="Cài đặt"
           title="Cài đặt"
-          className="btn-interactive group inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 text-sm font-medium text-[var(--text-normal)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] sm:min-w-0 sm:px-2.5 md:min-h-[34px]"
+          className={`btn-interactive group inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 text-sm font-medium text-[var(--text-normal)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] sm:min-w-0 sm:px-2.5 md:min-h-[34px] ${
+            activeTab === 'notes' ? 'md:hidden' : ''
+          }`}
         >
           <Settings
             className="h-4 w-4 shrink-0 transition-transform duration-200 ease-[var(--ease-out)] group-hover:rotate-45"

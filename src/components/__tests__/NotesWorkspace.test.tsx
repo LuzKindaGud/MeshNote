@@ -850,4 +850,78 @@ describe('NotesWorkspace UI & Components', () => {
       )
     ).toBeInTheDocument();
   });
+
+  it('renders MeshNote SVG icon, Space Grotesk brand font, and responsive Settings button in TopBar', () => {
+    const { rerender } = render(
+      <TopBar
+        activeTab="notes"
+        onTabChange={vi.fn()}
+        syncState={makeSyncState()}
+        onOpenSyncModal={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    );
+
+    const header = screen.getByRole('banner');
+    const logoImg = header.querySelector('img[src="/favicon.svg"]');
+    expect(logoImg).not.toBeNull();
+    expect(within(header).queryByText('M')).not.toBeInTheDocument();
+
+    const brandText = screen.getByText('MeshNote');
+    expect(brandText.className).toContain('font-brand');
+
+    const settingsInNotes = screen.getByRole('button', { name: 'Cài đặt' });
+    expect(settingsInNotes.className).toContain('md:hidden');
+
+    rerender(
+      <TopBar
+        activeTab="graph"
+        onTabChange={vi.fn()}
+        syncState={makeSyncState()}
+        onOpenSyncModal={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    );
+    const settingsInGraph = screen.getByRole('button', { name: 'Cài đặt' });
+    expect(settingsInGraph.className).not.toContain('md:hidden');
+  });
+
+  it('renders Settings in Folder sidebar footer and applies fade/list motion classes', async () => {
+    const user = userEvent.setup();
+    const onOpenSettings = vi.fn();
+
+    render(
+      <NotesWorkspace
+        folders={[makeFolder({ id: 'f-1', name: 'Học tập' })]}
+        notes={[
+          makeNote({ id: 'n-1', folderId: 'f-1', title: 'Ghi chú chuyển động' }),
+        ]}
+        selectedNoteId="n-1"
+        onSelectNote={vi.fn()}
+        onCreateFolder={vi.fn()}
+        onRenameFolder={vi.fn()}
+        onDeleteFolder={vi.fn()}
+        onCreateNote={vi.fn()}
+        onUpdateNote={vi.fn()}
+        onDeleteNote={vi.fn()}
+        onSeedSampleNotes={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />
+    );
+
+    const sidebar = screen.getByRole('complementary', {
+      name: /Thư mục và thẻ/i,
+    });
+    const settingsBtn = within(sidebar).getByRole('button', {
+      name: 'Cài đặt',
+    });
+    await user.click(settingsBtn);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    const listRegion = screen.getByRole('region', {
+      name: /Danh sách ghi chú/i,
+    });
+    expect(listRegion.querySelector('.animate-content-fade')).not.toBeNull();
+    expect(listRegion.querySelector('li.animate-list-item')).not.toBeNull();
+  });
 });

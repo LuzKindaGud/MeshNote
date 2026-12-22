@@ -234,6 +234,7 @@ export function App() {
             onSeedSampleNotes={handleSeedSampleNotes}
             onOpenConflictModal={() => openSyncModal('conflicts')}
             onOpenGraphTab={() => handleTabChange('graph')}
+            onOpenSettings={() => setIsSettingsModalOpen(true)}
             isSeeding={isSeeding}
           />
         ) : (

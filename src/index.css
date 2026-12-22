@@ -114,6 +114,7 @@
   --radius-xl: 16px;
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-brand: 'Space Grotesk', var(--font-sans);
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --duration-fast: 150ms;
@@ -390,6 +391,28 @@
 @keyframes mn-view-in {
   from {
     opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mn-content-fade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mn-list-item-in {
+  from {
+    opacity: 0;
     transform: translate3d(0, 6px, 0);
   }
   to {
@@ -399,6 +422,10 @@
 }
 
 @layer components {
+  .font-brand {
+    font-family: var(--font-brand);
+  }
+
   .btn-interactive {
     transition-property: color, background-color, border-color, box-shadow, opacity, filter, transform;
     transition-duration: var(--duration-fast);
@@ -429,6 +456,17 @@
     transform: scale(0.985);
   }
 
+  .sidebar-row-interactive {
+    transition:
+      color 180ms var(--ease-out),
+      background-color 180ms var(--ease-out),
+      transform 180ms var(--ease-out);
+  }
+
+  .sidebar-row-interactive:not(:disabled):not([aria-disabled="true"]):active {
+    transform: scale(0.985);
+  }
+
   @media (hover: hover) {
     .btn-interactive:not(:disabled):not([aria-disabled="true"]):hover {
       transform: translateY(-1px);
@@ -438,6 +476,10 @@
       transform: translateY(-2px);
       border-color: var(--border-strong);
       box-shadow: var(--shadow-floating);
+    }
+
+    .sidebar-row-interactive:not(:disabled):not([aria-disabled="true"]):hover {
+      transform: translateX(2px);
     }
   }
 
@@ -462,7 +504,15 @@
   }
 
   .animate-view-in {
-    animation: mn-view-in 180ms var(--ease-out) both;
+    animation: mn-view-in 260ms var(--ease-out) both;
+  }
+
+  .animate-content-fade {
+    animation: mn-content-fade 220ms var(--ease-out) both;
+  }
+
+  .animate-list-item {
+    animation: mn-list-item-in 220ms var(--ease-out) both;
   }
 }
 
@@ -488,12 +538,17 @@
   .card-interactive,
   .card-interactive:hover,
   .card-interactive:active,
+  .sidebar-row-interactive,
+  .sidebar-row-interactive:hover,
+  .sidebar-row-interactive:active,
   .animate-modal-in,
   .animate-scrim-in,
   .animate-popover-in,
   .animate-sheet-in,
   .animate-drawer-in,
-  .animate-view-in {
+  .animate-view-in,
+  .animate-content-fade,
+  .animate-list-item {
     animation: none !important;
     transform: none !important;
   }

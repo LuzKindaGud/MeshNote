@@ -21,6 +21,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   Sparkles,
   Tag,
   Trash2,
@@ -70,6 +71,7 @@ export interface NotesWorkspaceProps {
   onSeedSampleNotes: () => void | number | Promise<unknown>;
   onOpenConflictModal?: (noteId: string) => void;
   onOpenGraphTab?: () => void;
+  onOpenSettings?: () => void;
   isSeeding?: boolean;
 }
 
@@ -219,6 +221,7 @@ export function NotesWorkspace({
   onSeedSampleNotes,
   onOpenConflictModal,
   onOpenGraphTab,
+  onOpenSettings,
   isSeeding = false,
 }: NotesWorkspaceProps) {
   const [viewMode, setViewMode] = useState<'notes' | 'trash'>('notes');
@@ -528,7 +531,7 @@ export function NotesWorkspace({
 
           <ul className="space-y-0.5">
             <li
-              className={`flex items-center justify-between rounded-lg transition-colors duration-150 ${
+              className={`sidebar-row-interactive flex items-center justify-between rounded-lg ${
                 viewMode === 'notes' && selectedFolderId === null
                   ? 'bg-[var(--accent-subtle)] text-[var(--text-normal)]'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]'
@@ -595,7 +598,7 @@ export function NotesWorkspace({
               return (
                 <li
                   key={folder.id}
-                  className={`group flex items-center gap-1 rounded-lg pr-1 transition-colors duration-150 ${
+                  className={`sidebar-row-interactive group flex items-center gap-1 rounded-lg pr-1 ${
                     isSelected
                       ? 'bg-[var(--accent-subtle)] text-[var(--text-normal)]'
                       : 'text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]'
@@ -654,7 +657,7 @@ export function NotesWorkspace({
 
             {/* Trash navigation item */}
             <li
-              className={`mt-1 flex items-center justify-between rounded-lg transition-colors duration-150 ${
+              className={`sidebar-row-interactive mt-1 flex items-center justify-between rounded-lg ${
                 viewMode === 'trash'
                   ? 'bg-[var(--accent-subtle)] text-[var(--text-normal)]'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]'
@@ -729,7 +732,7 @@ export function NotesWorkspace({
                         setSelectedTag(active ? null : tag);
                         setMobileDrawerOpen(false);
                       }}
-                      className={`btn-press min-h-[30px] rounded-full border px-2.5 py-0.5 text-xs font-medium md:min-h-0 ${
+                      className={`btn-press min-h-[30px] rounded-full border px-2.5 py-0.5 text-xs font-medium transition-[color,background-color,border-color,transform] duration-200 ease-[var(--ease-out)] md:min-h-0 ${
                         active
                           ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]'
@@ -743,6 +746,27 @@ export function NotesWorkspace({
             )}
           </section>
         </div>
+
+        {onOpenSettings && (
+          <div className="shrink-0 border-t border-[var(--border-subtle)] p-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileDrawerOpen(false);
+                onOpenSettings();
+              }}
+              aria-label="Cài đặt"
+              title="Cài đặt"
+              className="sidebar-row-interactive group flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[36px]"
+            >
+              <Settings
+                className="h-4 w-4 shrink-0 transition-transform duration-200 ease-[var(--ease-out)] group-hover:rotate-45"
+                aria-hidden="true"
+              />
+              <span className="truncate">Cài đặt</span>
+            </button>
+          </div>
+        )}
       </aside>
 
       {/* Middle Column: Mobile Pastel Home / Desktop Note List or Trash List */}
@@ -966,6 +990,10 @@ export function NotesWorkspace({
         )}
 
         <div className="relative z-10 flex-1 md:min-h-0 md:overflow-y-auto">
+          <div
+            key={`${viewMode}:${selectedFolderId ?? 'all'}:${selectedTag ?? 'none'}`}
+            className="animate-content-fade h-full"
+          >
           {viewMode === 'trash' ? (
             trashedNotes.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center p-6 text-center">
@@ -988,14 +1016,17 @@ export function NotesWorkspace({
               </div>
             ) : (
               <ul className="divide-y divide-[var(--border-subtle)]">
-                {filteredTrashedNotes.map((note) => {
+                {filteredTrashedNotes.map((note, index) => {
                   const isSelected = selectedTrashedNoteId === note.id;
                   const isConfirmingPurge = confirmPurgeId === note.id;
 
                   return (
                     <li
                       key={note.id}
-                      className={`px-3.5 py-3 transition-colors duration-150 ${
+                      style={{
+                        animationDelay: `${Math.min(index, 8) * 18}ms`,
+                      }}
+                      className={`animate-list-item px-3.5 py-3 transition-colors duration-150 ${
                         isSelected
                           ? 'bg-[var(--accent-subtle)]'
                           : 'hover:bg-[var(--bg-secondary)]/70'
@@ -1118,22 +1149,26 @@ export function NotesWorkspace({
             </div>
           ) : (
             <ul className="grid grid-cols-2 gap-2.5 px-3 pb-4 md:block md:divide-y md:divide-[var(--border-subtle)] md:p-0">
-              {filteredNotes.map((note) => {
+              {filteredNotes.map((note, index) => {
                 const isSelected = note.id === selectedNoteId;
                 const combinedTags = noteTagsMap.get(note.id) ?? note.tags;
                 const checklistItems = extractChecklistPreview(note.content);
                 return (
-                  <li key={note.id} className="min-w-0">
+                  <li
+                    key={note.id}
+                    style={{ animationDelay: `${Math.min(index, 8) * 18}ms` }}
+                    className="animate-list-item min-w-0"
+                  >
                     <button
                       type="button"
                       onClick={() => handleSelectNoteItem(note.id)}
-                      className={`card-interactive flex h-full w-full flex-col justify-between rounded-2xl border p-3.5 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)] md:block md:h-auto md:rounded-none md:border-0 md:px-3.5 md:py-3 md:shadow-none md:hover:translate-y-0 md:active:scale-[0.995] ${
+                      className={`card-interactive group flex h-full w-full flex-col justify-between rounded-2xl border p-3.5 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)] transition-[color,background-color,border-color,box-shadow,transform] duration-200 ease-[var(--ease-out)] md:block md:h-auto md:rounded-none md:border-0 md:border-l-2 md:px-3.5 md:py-3 md:shadow-none md:hover:translate-y-0 md:active:scale-[0.995] ${
                         isSelected
-                          ? 'border-[var(--accent)]/40 bg-[var(--accent-subtle)] md:bg-[var(--accent-subtle)]'
-                          : 'border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated)] md:bg-transparent md:hover:bg-[var(--bg-secondary)]'
+                          ? 'border-[var(--accent)]/40 bg-[var(--accent-subtle)] md:border-l-[var(--accent)] md:bg-[var(--accent-subtle)]'
+                          : 'border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated)] md:border-l-transparent md:bg-transparent md:hover:bg-[var(--bg-secondary)]'
                       }`}
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 transition-transform duration-200 ease-[var(--ease-out)] md:group-hover:translate-x-0.5">
                         <div className="flex items-start justify-between gap-2">
                           <span className="line-clamp-2 text-sm font-semibold text-[var(--text-normal)] md:line-clamp-1">
                             {note.title.trim() || 'Ghi chú không tiêu đề'}
@@ -1203,6 +1238,7 @@ export function NotesWorkspace({
               })}
             </ul>
           )}
+          </div>
         </div>
       </section>
 
@@ -1219,7 +1255,10 @@ export function NotesWorkspace({
               <Trash2 className="h-5 w-5" aria-hidden="true" />
             </div>
             {selectedTrashedNote ? (
-              <div className="w-full max-w-md space-y-4">
+              <div
+                key={selectedTrashedNote.id}
+                className="animate-content-fade w-full max-w-md space-y-4"
+              >
                 <div>
                   <h2 className="text-lg font-semibold text-[var(--text-normal)]">
                     Ghi chú này đang ở trong Thùng rác
@@ -1283,7 +1322,7 @@ export function NotesWorkspace({
                 </div>
               </div>
             ) : (
-              <div className="max-w-sm">
+              <div key="trash-empty" className="animate-content-fade max-w-sm">
                 <h2 className="text-base font-semibold text-[var(--text-normal)]">
                   Thùng rác (<span className="tabular-nums">{trashedNotes.length}</span>)
                 </h2>
