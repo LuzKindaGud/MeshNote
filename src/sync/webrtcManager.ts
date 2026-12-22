@@ -1,4 +1,5 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import { decryptJson, encryptJson } from '../crypto/e2ee';
 import type { MeshNoteDB } from '../db/database';
 import type { NoteRecord, NoteSnapshot, ProtocolLogEntry } from '../types/index';
 import {
@@ -33,6 +34,18 @@ export interface PeerPresenceInfo {
   joinedAt: number;
 }
 
+export type EncryptedSignalingEventType =
+  | 'sdp-offer'
+  | 'sdp-answer'
+  | 'ice-candidate';
+
+export interface EncryptedSignalWireEnvelope {
+  encrypted: true;
+  type: EncryptedSignalingEventType;
+  iv: string;
+  ciphertext: string;
+}
+
 export type SignalingBroadcastEvent =
   | {
       type: 'sdp-offer';
@@ -57,6 +70,32 @@ export type SignalingBroadcastEvent =
       fromDeviceId: string;
       sentAt: number;
     };
+
+function isEncryptedSignalEventType(
+  type: SignalingBroadcastEvent['type']
+): type is EncryptedSignalingEventType {
+  return (
+    type === 'sdp-offer' || type === 'sdp-answer' || type === 'ice-candidate'
+  );
+}
+
+function isEncryptedSignalEnvelope(
+  payload: unknown
+): payload is EncryptedSignalWireEnvelope {
+  if (!payload || typeof payload !== 'object') {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  return (
+    record.encrypted === true &&
+    typeof record.type === 'string' &&
+    isEncryptedSignalEventType(record.type as SignalingBroadcastEvent['type']) &&
+    typeof record.iv === 'string' &&
+    record.iv.length > 0 &&
+    typeof record.ciphertext === 'string' &&
+    record.ciphertext.length > 0
+  );
+}
 
 export type SignalingStatus =
   | 'SUBSCRIBED'
@@ -127,6 +166,8 @@ export class SupabaseSignalingTransport implements SignalingTransport {
   private readonly supabase: SupabaseClient;
   private readonly roomHash: string;
   private readonly localPresence: PeerPresenceInfo;
+  private readonly aesKey?: CryptoKey;
+  private readonly onWarn?: (message: string) => void;
   private channel: RealtimeChannel | null = null;
   private handlers: SignalingHandlers = {};
   private destroyed = false;
@@ -136,10 +177,14 @@ export class SupabaseSignalingTransport implements SignalingTransport {
     supabase: SupabaseClient | MailboxSupabaseLike;
     roomHash: string;
     localPresence: PeerPresenceInfo;
+    aesKey?: CryptoKey;
+    onWarn?: (message: string) => void;
   }) {
     this.supabase = deps.supabase as SupabaseClient;
     this.roomHash = deps.roomHash;
     this.localPresence = deps.localPresence;
+    this.aesKey = deps.aesKey;
+    this.onWarn = deps.onWarn;
   }
 
   private emitRemotePeers(): void {
@@ -208,10 +253,7 @@ export class SupabaseSignalingTransport implements SignalingTransport {
         if (this.destroyed) {
           return;
         }
-        const payload = msg?.payload as SignalingBroadcastEvent | undefined;
-        if (payload && typeof payload === 'object') {
-          this.handlers.onSignal?.(payload);
-        }
+        void this.handleIncomingBroadcast(eventType, msg?.payload);
       });
     }
 
@@ -285,14 +327,97 @@ export class SupabaseSignalingTransport implements SignalingTransport {
     });
   }
 
+  private async handleIncomingBroadcast(
+    eventType: SignalingBroadcastEvent['type'],
+    rawPayload: unknown
+  ): Promise<void> {
+    if (this.destroyed || !rawPayload || typeof rawPayload !== 'object') {
+      return;
+    }
+
+    if (!isEncryptedSignalEventType(eventType)) {
+      this.handlers.onSignal?.(rawPayload as SignalingBroadcastEvent);
+      return;
+    }
+
+    const record = rawPayload as Record<string, unknown>;
+
+    if (this.aesKey) {
+      if (!isEncryptedSignalEnvelope(rawPayload)) {
+        this.onWarn?.(
+          `Từ chối tín hiệu ${eventType} không mã hóa E2EE (ngăn chặn hạ cấp bảo mật).`
+        );
+        return;
+      }
+
+      if (rawPayload.type !== eventType) {
+        this.onWarn?.(
+          `Bỏ qua tín hiệu E2EE có loại không khớp (${rawPayload.type} ≠ ${eventType}).`
+        );
+        return;
+      }
+
+      try {
+        const decrypted = await decryptJson<SignalingBroadcastEvent>(
+          this.aesKey,
+          rawPayload
+        );
+        if (this.destroyed) {
+          return;
+        }
+        if (
+          !decrypted ||
+          typeof decrypted !== 'object' ||
+          decrypted.type !== eventType
+        ) {
+          this.onWarn?.(
+            `Bỏ qua gói tín hiệu E2EE ${eventType} có nội dung giải mã không hợp lệ.`
+          );
+          return;
+        }
+        this.handlers.onSignal?.(decrypted);
+      } catch {
+        if (this.destroyed) {
+          return;
+        }
+        this.onWarn?.(
+          `Giải mã tín hiệu E2EE ${eventType} thất bại (sai khóa hoặc gói bị hỏng) — đã bỏ qua an toàn.`
+        );
+      }
+      return;
+    }
+
+    if (record.encrypted === true) {
+      this.onWarn?.(
+        `Nhận tín hiệu E2EE ${eventType} nhưng kênh chưa cấu hình khóa AES-256-GCM — đã bỏ qua an toàn.`
+      );
+      return;
+    }
+
+    this.handlers.onSignal?.(rawPayload as SignalingBroadcastEvent);
+  }
+
   async sendSignal(event: SignalingBroadcastEvent): Promise<void> {
     if (this.destroyed || !this.channel) {
       return;
     }
+    let payload: SignalingBroadcastEvent | EncryptedSignalWireEnvelope = event;
+    if (this.aesKey && isEncryptedSignalEventType(event.type)) {
+      const encrypted = await encryptJson(this.aesKey, event);
+      if (this.destroyed || !this.channel) {
+        return;
+      }
+      payload = {
+        encrypted: true,
+        type: event.type,
+        iv: encrypted.iv,
+        ciphertext: encrypted.ciphertext,
+      };
+    }
     await this.channel.send({
       type: 'broadcast',
       event: event.type,
-      payload: event,
+      payload,
     });
   }
 

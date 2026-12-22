@@ -6,7 +6,7 @@ import {
   getOrInitDeviceInfo,
   setPairing,
 } from '../../db/database';
-import { deriveRoomHash } from '../../crypto/e2ee';
+import { deriveAesKey, deriveRoomHash } from '../../crypto/e2ee';
 import { getSupabaseClient } from '../supabaseClient';
 import {
   SyncCoordinator,
@@ -1646,6 +1646,278 @@ describe('WebRTCManager & SyncCoordinator', () => {
     expect(deleteCalled).toBe(false);
     expect(coordinator.getState().mode).toBe('local');
     expect(coordinator.getState().pairing).toBeNull();
+
+    await coordinator.destroy();
+  });
+
+  it('encrypts_and_decrypts_signaling_and_rejects_wrong_key_and_plaintext_downgrade', async () => {
+    type BroadcastListener = (msg: { payload?: unknown }) => void;
+    const sentWireMessages: Array<{
+      event: string;
+      payload: unknown;
+    }> = [];
+    const listenersByTransport = new Map<
+      string,
+      Map<string, BroadcastListener[]>
+    >();
+
+    function createBroadcastSupabase(transportId: string): MailboxSupabaseLike {
+      const eventMap = new Map<string, BroadcastListener[]>();
+      listenersByTransport.set(transportId, eventMap);
+
+      const channel = {
+        on: (
+          type: string,
+          filter: { event: string },
+          cb: BroadcastListener
+        ) => {
+          if (type === 'broadcast') {
+            const list = eventMap.get(filter.event) ?? [];
+            list.push(cb);
+            eventMap.set(filter.event, list);
+          }
+          return channel;
+        },
+        subscribe: (cb: (status: string) => void) => {
+          cb('SUBSCRIBED');
+          return channel;
+        },
+        track: async () => 'ok',
+        untrack: async () => 'ok',
+        unsubscribe: async () => 'ok',
+        presenceState: () => ({}),
+        send: async (msg: {
+          type: string;
+          event: string;
+          payload: unknown;
+        }) => {
+          sentWireMessages.push({ event: msg.event, payload: msg.payload });
+          for (const [peerId, peerEvents] of listenersByTransport.entries()) {
+            if (peerId === transportId) continue;
+            const cbs = peerEvents.get(msg.event) ?? [];
+            for (const cb of cbs) {
+              cb({ payload: msg.payload });
+            }
+          }
+          return 'ok';
+        },
+      };
+
+      return {
+        channel: () => channel,
+        removeChannel: async () => 'ok',
+        from: () => ({}),
+      } as unknown as MailboxSupabaseLike;
+    }
+
+    const roomKey = await deriveAesKey('23456-789AQ');
+    const wrongKey = await deriveAesKey('98765-432ZY');
+    const roomHash = await deriveRoomHash('23456-789AQ');
+
+    const warningsB: string[] = [];
+    const warningsWrong: string[] = [];
+    const warningsPlain: string[] = [];
+    const receivedByB: SignalingBroadcastEvent[] = [];
+    const receivedByWrong: SignalingBroadcastEvent[] = [];
+    const receivedByPlain: SignalingBroadcastEvent[] = [];
+
+    const transportA = new SupabaseSignalingTransport({
+      supabase: createBroadcastSupabase('A'),
+      roomHash,
+      localPresence: { deviceId: 'dev-a', deviceName: 'Laptop A', joinedAt: 1 },
+      aesKey: roomKey,
+    });
+    const transportB = new SupabaseSignalingTransport({
+      supabase: createBroadcastSupabase('B'),
+      roomHash,
+      localPresence: { deviceId: 'dev-b', deviceName: 'Phone B', joinedAt: 2 },
+      aesKey: roomKey,
+      onWarn: (msg) => warningsB.push(msg),
+    });
+    const transportWrong = new SupabaseSignalingTransport({
+      supabase: createBroadcastSupabase('W'),
+      roomHash,
+      localPresence: { deviceId: 'dev-w', deviceName: 'Wrong Key', joinedAt: 3 },
+      aesKey: wrongKey,
+      onWarn: (msg) => warningsWrong.push(msg),
+    });
+    const transportPlain = new SupabaseSignalingTransport({
+      supabase: createBroadcastSupabase('P'),
+      roomHash,
+      localPresence: { deviceId: 'dev-p', deviceName: 'Legacy Plain', joinedAt: 4 },
+      onWarn: (msg) => warningsPlain.push(msg),
+    });
+
+    await transportA.connect({});
+    await transportB.connect({ onSignal: (e) => receivedByB.push(e) });
+    await transportWrong.connect({ onSignal: (e) => receivedByWrong.push(e) });
+    await transportPlain.connect({ onSignal: (e) => receivedByPlain.push(e) });
+
+    // 1. Encrypted sdp-offer, sdp-answer, and ice-candidate
+    const offerEvent: SignalingBroadcastEvent = {
+      type: 'sdp-offer',
+      fromDeviceId: 'dev-a',
+      toDeviceId: 'dev-b',
+      sdp: { type: 'offer', sdp: 'v=0\r\nsecret-sdp-offer-payload' },
+    };
+    const answerEvent: SignalingBroadcastEvent = {
+      type: 'sdp-answer',
+      fromDeviceId: 'dev-a',
+      toDeviceId: 'dev-b',
+      sdp: { type: 'answer', sdp: 'v=0\r\nsecret-sdp-answer-payload' },
+    };
+    const iceEvent: SignalingBroadcastEvent = {
+      type: 'ice-candidate',
+      fromDeviceId: 'dev-a',
+      toDeviceId: 'dev-b',
+      candidate: { candidate: 'candidate:1 1 udp 2122260223 192.168.1.9 55555 typ host' },
+    };
+
+    await transportA.sendSignal(offerEvent);
+    await transportA.sendSignal(answerEvent);
+    await transportA.sendSignal(iceEvent);
+
+    // Wire payloads must be strictly EncryptedSignalWireEnvelope with zero plaintext leakage
+    expect(sentWireMessages).toHaveLength(3);
+    for (const msg of sentWireMessages) {
+      const wire = msg.payload as Record<string, unknown>;
+      expect(wire.encrypted).toBe(true);
+      expect(wire.type).toBe(msg.event);
+      expect(typeof wire.iv).toBe('string');
+      expect(typeof wire.ciphertext).toBe('string');
+      expect(JSON.stringify(wire)).not.toContain('secret-sdp');
+      expect(JSON.stringify(wire)).not.toContain('192.168.1.9');
+    }
+
+    await vi.waitFor(() => {
+      expect(receivedByB).toHaveLength(3);
+    });
+    expect(receivedByB).toEqual([offerEvent, answerEvent, iceEvent]);
+    expect(warningsB).toHaveLength(0);
+
+    // Wrong-key peer must reject all 3 with warnings and never deliver signals
+    await vi.waitFor(() => {
+      expect(warningsWrong).toHaveLength(3);
+    });
+    expect(receivedByWrong).toHaveLength(0);
+
+    // Unencrypted peer receiving encrypted envelope must warn and ignore safely
+    await vi.waitFor(() => {
+      expect(warningsPlain).toHaveLength(3);
+    });
+    expect(receivedByPlain).toHaveLength(0);
+
+    // 2. mailbox-notify stays unencrypted lightweight metadata
+    const notifyEvent: SignalingBroadcastEvent = {
+      type: 'mailbox-notify',
+      fromDeviceId: 'dev-a',
+      sentAt: 1_700_000_000_000,
+    };
+    await transportA.sendSignal(notifyEvent);
+    const notifyWire = sentWireMessages[3].payload as Record<string, unknown>;
+    expect(notifyWire.encrypted).toBeUndefined();
+    expect(notifyWire).toEqual(notifyEvent);
+    expect(receivedByB[3]).toEqual(notifyEvent);
+
+    // 3. Plaintext downgrade attack sent by unencrypted peer to E2EE peer B must be rejected + warned
+    await transportPlain.sendSignal({
+      type: 'sdp-offer',
+      fromDeviceId: 'dev-p',
+      toDeviceId: 'dev-b',
+      sdp: { type: 'offer', sdp: 'downgrade-plaintext-sdp' },
+    });
+    await vi.waitFor(() => {
+      expect(warningsB.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(receivedByB).toHaveLength(4);
+    expect(warningsB[0]).toMatch(/không mã hóa E2EE|hạ cấp/i);
+
+    // Channel stays healthy after rejected downgrade: subsequent encrypted signal still succeeds
+    const validIceAfterAttack: SignalingBroadcastEvent = {
+      type: 'ice-candidate',
+      fromDeviceId: 'dev-a',
+      toDeviceId: 'dev-b',
+      candidate: { candidate: 'candidate:2 1 udp 1 10.0.0.2 12345 typ host' },
+    };
+    await transportA.sendSignal(validIceAfterAttack);
+    await vi.waitFor(() => {
+      expect(receivedByB).toHaveLength(5);
+    });
+    expect(receivedByB[4]).toEqual(validIceAfterAttack);
+
+    await transportA.destroy();
+    await transportB.destroy();
+    await transportWrong.destroy();
+    await transportPlain.destroy();
+  });
+
+  it('passes_aesKey_and_onWarn_from_SyncCoordinator_and_logs_e2ee_signaling_milestones', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-e2ee-coord' });
+    await db.meta.put({ key: 'deviceName', value: 'Laptop E2EE' });
+
+    const pairingCode = '23456-789AR';
+    const roomHash = await deriveRoomHash(pairingCode);
+    await setPairing(
+      { pairingCode, roomHash, pairedAt: 1000, autoSync: true },
+      db
+    );
+
+    let receivedAesKey: CryptoKey | undefined;
+    let receivedOnWarn: ((msg: string) => void) | undefined;
+
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      transportFactory: (params) => {
+        receivedAesKey = params.aesKey;
+        receivedOnWarn = params.onWarn;
+        return {
+          connect: async (h) => h.onStatus?.('SUBSCRIBED'),
+          sendSignal: async () => {},
+          destroy: async () => {},
+        };
+      },
+      mailboxFactory: () => ({
+        pushPending: async () => ({
+          pushedNotes: 0,
+          pushedFolders: 0,
+          rowCount: 0,
+        }),
+        pullAndDelete: async () => ({
+          processedRows: 0,
+          skippedCorruptRows: 0,
+          appliedNoteIds: [],
+          newConflictIds: [],
+        }),
+      }),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    expect(receivedAesKey).toBeDefined();
+    expect(typeof receivedOnWarn).toBe('function');
+
+    const logsBeforeWarn = coordinator.getState().logs;
+    expect(
+      logsBeforeWarn.some(
+        (l) =>
+          l.tag === 'E2EE-SIGNALING' && l.message.includes('AES-256-GCM')
+      )
+    ).toBe(true);
+
+    receivedOnWarn?.('Từ chối tín hiệu sdp-offer không mã hóa E2EE.');
+    const logsAfterWarn = coordinator.getState().logs;
+    expect(
+      logsAfterWarn.some(
+        (l) =>
+          l.level === 'warn' &&
+          l.tag === 'E2EE-SIGNALING' &&
+          l.message.includes('sdp-offer')
+      )
+    ).toBe(true);
 
     await coordinator.destroy();
   });

@@ -60,6 +60,8 @@ export interface SyncCoordinatorOptions {
     supabase: SupabaseClient | MailboxSupabaseLike;
     roomHash: string;
     localPresence: PeerPresenceInfo;
+    aesKey?: CryptoKey;
+    onWarn?: (message: string) => void;
   }) => SignalingTransport;
   mailboxFactory?: (deps: {
     supabase: SupabaseClient | MailboxSupabaseLike;
@@ -496,7 +498,19 @@ export class SyncCoordinator {
           deviceName: this.deviceName,
           joinedAt: Date.now(),
         },
+        aesKey,
+        onWarn: (message) => {
+          if (!this.started || expectedRunId !== this.runId) {
+            return;
+          }
+          this.appendLog('warn', 'E2EE-SIGNALING', message);
+        },
       });
+      this.appendLog(
+        'info',
+        'E2EE-SIGNALING',
+        'Đã kích hoạt mã hóa đầu cuối AES-256-GCM cho tín hiệu WebRTC (SDP Offer/Answer & ICE Candidate).'
+      );
 
       const manager = new WebRTCManager({
         db: this.db,
@@ -596,6 +610,13 @@ export class SyncCoordinator {
 
       try {
         await manager.start();
+        if (this.started && expectedRunId === this.runId) {
+          this.appendLog(
+            'info',
+            'E2EE-SIGNALING',
+            'Kênh Signaling E2EE (AES-256-GCM) đã sẵn sàng trao đổi SDP/ICE.'
+          );
+        }
       } catch (err) {
         if (this.webrtcManager === manager) {
           this.webrtcManager = null;

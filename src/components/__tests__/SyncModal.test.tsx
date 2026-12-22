@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncCoordinatorState } from '../../sync/syncCoordinator';
 import type { ConflictRecord } from '../../types/index';
-import { SyncModal } from '../SyncModal';
+import { SyncModal, formatPairingPinInput } from '../SyncModal';
 
 function makeSyncState(
   overrides: Partial<SyncCoordinatorState> = {}
@@ -227,5 +227,194 @@ describe('SyncModal', () => {
         'keep-remote'
       );
     });
+  });
+
+  it('auto_formats_pairing_pin_and_copies_pin_and_qr_link', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    expect(formatPairingPinInput('a3k9m!01io2p7qx99')).toBe('A3K9M-2P7QX');
+
+    const onJoinPair = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SyncModal
+        isOpen={true}
+        onClose={vi.fn()}
+        syncState={makeSyncState({ mode: 'local', pairing: null })}
+        conflicts={[]}
+        onCreatePair={vi.fn()}
+        onJoinPair={onJoinPair}
+        onUnpair={vi.fn()}
+        onSyncNow={vi.fn()}
+        onResolveConflict={vi.fn()}
+      />
+    );
+
+    const codeInput = screen.getByLabelText(/Mã ghép nối/i);
+    await user.type(codeInput, 'a3k9m2p7qx');
+    expect(codeInput).toHaveValue('A3K9M-2P7QX');
+
+    await user.click(screen.getByRole('button', { name: /Tham gia/i }));
+    await waitFor(() => {
+      expect(onJoinPair).toHaveBeenCalledWith('A3K9M-2P7QX');
+    });
+
+    rerender(
+      <SyncModal
+        isOpen={true}
+        onClose={vi.fn()}
+        syncState={makeSyncState({
+          mode: 'waiting',
+          pairing: {
+            pairingCode: 'A3K9M-2P7QX',
+            roomHash: 'b'.repeat(64),
+            pairedAt: 1_700_000_000_000,
+            autoSync: true,
+          },
+        })}
+        conflicts={[]}
+        onCreatePair={vi.fn()}
+        onJoinPair={onJoinPair}
+        onUnpair={vi.fn()}
+        onSyncNow={vi.fn()}
+        onResolveConflict={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /Chép mã PIN/i }));
+    expect(writeText).toHaveBeenCalledWith('A3K9M-2P7QX');
+    expect(screen.getByText(/Đã chép mã PIN/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Chép link QR/i }));
+    expect(writeText).toHaveBeenLastCalledWith(
+      expect.stringContaining('#pair=A3K9M-2P7QX')
+    );
+    expect(screen.getByText(/Đã chép link/i)).toBeInTheDocument();
+  });
+
+  it('renders_line_diff_localDeviceName_dual_titles_side_by_side_toggle_and_large_fallback', async () => {
+    const user = userEvent.setup();
+    const conflict = makeConflict({
+      id: 'conflict-diff',
+      remoteDeviceName: 'iPhone 15',
+      localSnapshot: {
+        id: 'note-1',
+        folderId: null,
+        title: 'Tiêu đề bản Laptop',
+        content: 'Dòng chung 1\nDòng cũ trên Laptop\nDòng chung 2',
+        tags: [],
+        version: 2,
+        contentHash: 'lh',
+        baseHash: 'bh',
+        ancestorHashes: ['bh'],
+        updatedAt: 1_700_000_002_000,
+        updatedBy: 'uuid-raw-1111-2222-3333',
+        deletedAt: 1_700_000_002_500,
+      },
+      remoteSnapshot: {
+        id: 'note-1',
+        folderId: null,
+        title: 'Tiêu đề bản Điện thoại',
+        content: 'Dòng chung 1\nDòng mới trên Điện thoại\nDòng chung 2',
+        tags: [],
+        version: 2,
+        contentHash: 'rh',
+        baseHash: 'bh',
+        ancestorHashes: ['bh'],
+        updatedAt: 1_700_000_003_000,
+        updatedBy: 'uuid-remote-9999',
+        deletedAt: null,
+      },
+    });
+
+    const { rerender } = render(
+      <SyncModal
+        isOpen={true}
+        onClose={vi.fn()}
+        syncState={makeSyncState({ mode: 'p2p', conflictCount: 1 })}
+        conflicts={[conflict]}
+        localDeviceName="MacBook Air"
+        initialTab="conflicts"
+        onCreatePair={vi.fn()}
+        onJoinPair={vi.fn()}
+        onUnpair={vi.fn()}
+        onSyncNow={vi.fn()}
+        onResolveConflict={vi.fn()}
+      />
+    );
+
+    // Displays localDeviceName (máy này) instead of raw UUID
+    expect(screen.getByText(/MacBook Air \(máy này\)/)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/uuid-raw-1111-2222-3333/)
+    ).not.toBeInTheDocument();
+
+    // Both titles visible above diff + divergence badge + soft-delete badge
+    expect(
+      screen.getAllByText('Tiêu đề bản Laptop').length
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Tiêu đề bản Điện thoại')).toBeInTheDocument();
+    expect(screen.getByText(/Tiêu đề khác nhau/i)).toBeInTheDocument();
+    expect(screen.getByText(/Đã xóa mềm trên máy này/i)).toBeInTheDocument();
+
+    // Default Diff view renders removed and added lines with data-diff-type
+    const removedRow = screen
+      .getByText('Dòng cũ trên Laptop')
+      .closest('[data-diff-type]');
+    const addedRow = screen
+      .getByText('Dòng mới trên Điện thoại')
+      .closest('[data-diff-type]');
+    expect(removedRow).toHaveAttribute('data-diff-type', 'removed');
+    expect(addedRow).toHaveAttribute('data-diff-type', 'added');
+
+    // Toggle to side-by-side original view
+    await user.click(
+      screen.getByRole('button', { name: /Xem 2 bản gốc song song/i })
+    );
+    expect(screen.queryByText('Dòng cũ trên Laptop')).not.toBeInTheDocument();
+    expect(screen.getByText(/Dòng cũ trên Laptop/)).toBeInTheDocument();
+    expect(screen.getByText(/Dòng mới trên Điện thoại/)).toBeInTheDocument();
+
+    // Large content (> 500 lines) auto-falls back to side-by-side with clear note
+    const bigContent = Array.from({ length: 505 }, (_, i) => `Line ${i}`).join(
+      '\n'
+    );
+    const largeConflict = makeConflict({
+      id: 'conflict-large',
+      localSnapshot: {
+        ...conflict.localSnapshot,
+        content: bigContent,
+        deletedAt: null,
+      },
+      remoteSnapshot: {
+        ...conflict.remoteSnapshot,
+        content: `${bigContent}\nExtra remote line`,
+      },
+    });
+
+    rerender(
+      <SyncModal
+        isOpen={true}
+        onClose={vi.fn()}
+        syncState={makeSyncState({ mode: 'p2p', conflictCount: 1 })}
+        conflicts={[largeConflict]}
+        localDeviceName="MacBook Air"
+        initialTab="conflicts"
+        onCreatePair={vi.fn()}
+        onJoinPair={vi.fn()}
+        onUnpair={vi.fn()}
+        onSyncNow={vi.fn()}
+        onResolveConflict={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/vượt quá 500 dòng/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /So sánh khác biệt \(Diff\)/i })
+    ).toBeDisabled();
   });
 });

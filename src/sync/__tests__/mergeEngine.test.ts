@@ -891,4 +891,150 @@ describe('3-way causal merge engine', () => {
       resolveConflict(db, 'non-existent-conflict', 'keep-local')
     ).rejects.toThrow('Conflict not found');
   });
+
+  it('handles_purgedLocally_across_branch1_branch3_tombstone_restore_and_branch5_conflict', async () => {
+    const db = createTestDb();
+
+    // 1. Branch 1 (new remote note) sets purgedLocally: false
+    const newRemote = await makeSnapshot({
+      id: 'note-purged-b1',
+      title: 'Ghi chú mới',
+      content: 'Nội dung từ máy B',
+      deletedAt: null,
+    });
+    await mergeIncomingRecords(db, {
+      remoteDeviceName: 'Phone',
+      folders: [],
+      notes: [newRemote],
+    });
+    expect((await db.notes.get('note-purged-b1'))?.purgedLocally).toBe(false);
+
+    // 2. Branch 3 (fast-forward with newer tombstone) preserves purgedLocally: true
+    const v1DeletedHash = await computeNoteContentHash({
+      folderId: null,
+      title: 'Đã xóa hẳn',
+      content: 'Nội dung cũ',
+      tags: [],
+      deletedAt: 1000,
+    });
+    await db.notes.put({
+      id: 'note-purged-tombstone',
+      folderId: null,
+      title: 'Đã xóa hẳn',
+      content: 'Nội dung cũ',
+      tags: [],
+      version: 2,
+      contentHash: v1DeletedHash,
+      baseHash: v1DeletedHash,
+      ancestorHashes: [],
+      lastMailboxHash: null,
+      updatedAt: 1000,
+      updatedBy: 'local-device',
+      deletedAt: 1000,
+      syncStatus: 'synced',
+      purgedLocally: true,
+    });
+
+    const remoteNewerTombstone = await makeSnapshot({
+      id: 'note-purged-tombstone',
+      title: 'Đã xóa hẳn',
+      content: 'Nội dung cũ',
+      version: 3,
+      baseHash: v1DeletedHash,
+      ancestorHashes: [v1DeletedHash],
+      updatedAt: 2000,
+      deletedAt: 2000,
+    });
+    const ffTombstoneRes = await mergeIncomingRecords(db, {
+      remoteDeviceName: 'Phone',
+      folders: [],
+      notes: [remoteNewerTombstone],
+    });
+    expect(ffTombstoneRes.newConflictIds).toEqual([]);
+    const storedTombstone = await db.notes.get('note-purged-tombstone');
+    expect(storedTombstone?.deletedAt).toBe(2000);
+    expect(storedTombstone?.purgedLocally).toBe(true);
+
+    // 3. Branch 3 (fast-forward where remote restores note with deletedAt === null) clears purgedLocally to false
+    const remoteRestored = await makeSnapshot({
+      id: 'note-purged-tombstone',
+      title: 'Đã khôi phục từ máy kia',
+      content: 'Nội dung cũ',
+      version: 4,
+      baseHash: remoteNewerTombstone.contentHash,
+      ancestorHashes: [v1DeletedHash, remoteNewerTombstone.contentHash],
+      updatedAt: 3000,
+      deletedAt: null,
+    });
+    const ffRestoreRes = await mergeIncomingRecords(db, {
+      remoteDeviceName: 'Phone',
+      folders: [],
+      notes: [remoteRestored],
+    });
+    expect(ffRestoreRes.newConflictIds).toEqual([]);
+    const storedRestored = await db.notes.get('note-purged-tombstone');
+    expect(storedRestored?.deletedAt).toBeNull();
+    expect(storedRestored?.purgedLocally).toBe(false);
+
+    // 4. Branch 5 (local purged tombstone vs concurrent remote edit) creates ConflictRecord and keep-remote clears purgedLocally
+    const baseCommonHash = await computeNoteContentHash({
+      folderId: null,
+      title: 'Bản gốc',
+      content: 'Trước khi offline',
+      tags: [],
+      deletedAt: null,
+    });
+    const localPurgedHash = await computeNoteContentHash({
+      folderId: null,
+      title: 'Bản gốc',
+      content: 'Trước khi offline',
+      tags: [],
+      deletedAt: 4000,
+    });
+    await db.notes.put({
+      id: 'note-purged-conflict',
+      folderId: null,
+      title: 'Bản gốc',
+      content: 'Trước khi offline',
+      tags: [],
+      version: 2,
+      contentHash: localPurgedHash,
+      baseHash: baseCommonHash,
+      ancestorHashes: [baseCommonHash],
+      lastMailboxHash: null,
+      updatedAt: 4000,
+      updatedBy: 'local-device',
+      deletedAt: 4000,
+      syncStatus: 'pending',
+      purgedLocally: true,
+    });
+
+    const remoteOfflineEdit = await makeSnapshot({
+      id: 'note-purged-conflict',
+      title: 'Bản gốc',
+      content: 'Máy kia sửa khi offline',
+      version: 2,
+      baseHash: baseCommonHash,
+      ancestorHashes: [baseCommonHash],
+      updatedAt: 4100,
+      deletedAt: null,
+    });
+
+    const conflictRes = await mergeIncomingRecords(db, {
+      remoteDeviceName: 'iPad',
+      folders: [],
+      notes: [remoteOfflineEdit],
+    });
+    expect(conflictRes.newConflictIds).toHaveLength(1);
+    expect((await db.notes.get('note-purged-conflict'))?.syncStatus).toBe(
+      'conflict'
+    );
+
+    await resolveConflict(db, conflictRes.newConflictIds[0], 'keep-remote');
+    const resolvedRemote = await db.notes.get('note-purged-conflict');
+    expect(resolvedRemote?.content).toBe('Máy kia sửa khi offline');
+    expect(resolvedRemote?.deletedAt).toBeNull();
+    expect(resolvedRemote?.purgedLocally).toBe(false);
+    expect(resolvedRemote?.syncStatus).toBe('synced');
+  });
 });
