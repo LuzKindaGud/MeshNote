@@ -1,8 +1,16 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import { createNote, db, getPairing, setPairing } from '../db/database';
+import { THEME_STORAGE_KEY } from '../hooks/useTheme';
 import {
   SyncCoordinator,
   type SyncCoordinatorState,
@@ -11,6 +19,8 @@ import {
 describe('App integration', () => {
   beforeEach(async () => {
     window.history.replaceState(null, '', '/');
+    window.localStorage.clear();
+    document.documentElement.classList.remove('dark');
     await Promise.all([
       db.folders.clear(),
       db.notes.clear(),
@@ -122,5 +132,78 @@ describe('App integration', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('toggles Light/Dark theme via TopBar and persists preference', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const toDarkBtn = await screen.findByRole('button', {
+      name: /Chuyển giao diện tối/i,
+    });
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+
+    await user.click(toDarkBtn);
+
+    expect(document.documentElement.classList.contains('dark')).toBe(true);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
+
+    const toLightBtn = await screen.findByRole('button', {
+      name: /Chuyển giao diện sáng/i,
+    });
+    await user.click(toLightBtn);
+
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
+  });
+
+  it('supports MobileBottomNav tab switching and opening SyncModal', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const mobileNav = await screen.findByRole('navigation', {
+      name: /Điều hướng di động/i,
+    });
+
+    await user.click(within(mobileNav).getByRole('button', { name: /Đồ thị/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', {
+          name: /Phân tích Knowledge Graph \(AI\)/i,
+        })
+      ).toBeInTheDocument();
+    });
+
+    await user.click(within(mobileNav).getByRole('button', { name: /Đồng bộ/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('dialog', { name: /Đồng bộ P2P/i })
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('switches to notes tab and focuses search input on Ctrl+K', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole('tab', { name: /Đồ thị tri thức/i })
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', {
+          name: /Phân tích Knowledge Graph \(AI\)/i,
+        })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+
+    await waitFor(() => {
+      const searchInput = screen.getByRole('searchbox', {
+        name: /Tìm kiếm ghi chú/i,
+      });
+      expect(searchInput).toHaveFocus();
+    });
   });
 });
