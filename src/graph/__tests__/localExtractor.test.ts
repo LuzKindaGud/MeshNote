@@ -155,4 +155,38 @@ Nội dung có thẻ #localfirst và ví dụ \`#notATag\` trong backticks.`,
       graph.edges.filter((e) => e.target === folderConcept!.id)
     ).toHaveLength(2);
   });
+
+  it('ignores_wikilinks_and_tags_inside_fenced_code_and_url_fragments', () => {
+    const n1 = makeNote({
+      id: 'n1',
+      title: 'Note One',
+      content: [
+        'Xem tài liệu tại https://example.com/docs#fakeAnchor và #validTag.',
+        '~~~md',
+        '[[Note Two]] #insideTildeFence',
+        '~~~',
+        '```ts',
+        'const x = "[[Note Two]] #insideBacktickFence";',
+        '```',
+      ].join('\n'),
+    });
+    const n2 = makeNote({
+      id: 'n2',
+      title: 'Note Two',
+      content: 'Nội dung độc lập',
+    });
+
+    const graph = extractLocalGraph([n1, n2]);
+    const conceptLabels = graph.nodes
+      .filter((n) => n.type === 'concept')
+      .map((n) => n.label.toLowerCase());
+
+    expect(conceptLabels).toContain('#validtag');
+    expect(conceptLabels).not.toContain('#fakeanchor');
+    expect(conceptLabels).not.toContain('#insidetildefence');
+    expect(conceptLabels).not.toContain('#insidebacktickfence');
+    expect(
+      graph.edges.find((e) => e.source === 'note:n1' && e.target === 'note:n2')
+    ).toBeUndefined();
+  });
 });
