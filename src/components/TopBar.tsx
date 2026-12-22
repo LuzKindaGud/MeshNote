@@ -3,9 +3,11 @@ import {
   FileText,
   HardDrive,
   Inbox,
+  Moon,
   Network,
   Radio,
   Settings,
+  Sun,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -19,20 +21,27 @@ export interface TopBarProps {
   syncState: SyncCoordinatorState;
   onOpenSyncModal: () => void;
   onOpenSettings: () => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
+  hiddenOnMobile?: boolean;
 }
 
 interface BadgeAppearance {
   label: string;
+  shortLabel: string;
   classes: string;
   Icon: typeof HardDrive;
 }
 
-function getSyncBadgeAppearance(syncState: SyncCoordinatorState): BadgeAppearance {
+function getSyncBadgeAppearance(
+  syncState: SyncCoordinatorState
+): BadgeAppearance {
   if (syncState.conflictCount > 0) {
     return {
       label: `Xung đột (${syncState.conflictCount})`,
+      shortLabel: `Xung đột (${syncState.conflictCount})`,
       classes:
-        'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100',
+        'border-[var(--status-conflict-border)] bg-[var(--status-conflict-bg)] text-[var(--status-conflict-fg)] hover:brightness-95 dark:hover:brightness-110',
       Icon: AlertTriangle,
     };
   }
@@ -41,36 +50,42 @@ function getSyncBadgeAppearance(syncState: SyncCoordinatorState): BadgeAppearanc
     case 'p2p':
       return {
         label: 'P2P Trực tiếp',
+        shortLabel: 'P2P',
         classes:
-          'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+          'border-[var(--status-synced-border)] bg-[var(--status-synced-bg)] text-[var(--status-synced-fg)] hover:brightness-95 dark:hover:brightness-110',
         Icon: Wifi,
       };
     case 'mailbox':
       return {
         label: 'Hộp thư E2EE',
+        shortLabel: 'E2EE',
         classes:
-          'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100',
+          'border-[var(--status-mailbox-border)] bg-[var(--status-mailbox-bg)] text-[var(--status-mailbox-fg)] hover:brightness-95 dark:hover:brightness-110',
         Icon: Inbox,
       };
     case 'waiting':
       return {
         label: 'Đang chờ peer',
-        classes: 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100',
+        shortLabel: 'Chờ peer',
+        classes:
+          'border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] text-[var(--status-pending-fg)] hover:brightness-95 dark:hover:brightness-110',
         Icon: Radio,
       };
     case 'offline':
       return {
         label: 'Offline',
+        shortLabel: 'Offline',
         classes:
-          'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200',
+          'border-[var(--border-subtle)] bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-normal)]',
         Icon: WifiOff,
       };
     case 'local':
     default:
       return {
         label: 'Chế độ Cục bộ',
+        shortLabel: 'Cục bộ',
         classes:
-          'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100',
+          'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-normal)]',
         Icon: HardDrive,
       };
   }
@@ -82,18 +97,30 @@ export function TopBar({
   syncState,
   onOpenSyncModal,
   onOpenSettings,
+  theme = 'light',
+  onToggleTheme,
+  hiddenOnMobile = false,
 }: TopBarProps) {
   const badge = getSyncBadgeAppearance(syncState);
   const BadgeIcon = badge.Icon;
+  const isDark = theme === 'dark';
+  const themeLabel = isDark ? 'Chuyển giao diện sáng' : 'Chuyển giao diện tối';
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 text-slate-900 sm:px-5">
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-sm font-bold text-white shadow-xs">
+    <header
+      className={`${
+        hiddenOnMobile ? 'hidden md:flex' : 'flex'
+      } h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 text-[var(--text-normal)] sm:px-4`}
+    >
+      <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-solid)] text-xs font-bold text-[var(--accent-solid-fg)]"
+          >
             M
           </span>
-          <span className="text-lg font-bold tracking-tight text-slate-900">
+          <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-normal)]">
             MeshNote
           </span>
         </div>
@@ -101,20 +128,25 @@ export function TopBar({
         <nav
           role="tablist"
           aria-label="Chế độ làm việc"
-          className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1"
+          className="hidden items-center gap-0.5 rounded-lg bg-[var(--bg-tertiary)] p-0.5 md:flex"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'notes'}
             onClick={() => onTabChange('notes')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-colors duration-150 ${
               activeTab === 'notes'
-                ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
             }`}
           >
-            <FileText className="h-4 w-4" aria-hidden="true" />
+            <FileText
+              className={`h-4 w-4 ${
+                activeTab === 'notes' ? 'text-[var(--accent)]' : ''
+              }`}
+              aria-hidden="true"
+            />
             <span>Ghi chú</span>
           </button>
 
@@ -123,36 +155,62 @@ export function TopBar({
             role="tab"
             aria-selected={activeTab === 'graph'}
             onClick={() => onTabChange('graph')}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-colors duration-150 ${
               activeTab === 'graph'
-                ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
             }`}
           >
-            <Network className="h-4 w-4" aria-hidden="true" />
+            <Network
+              className={`h-4 w-4 ${
+                activeTab === 'graph' ? 'text-[var(--accent)]' : ''
+              }`}
+              aria-hidden="true"
+            />
             <span>Đồ thị tri thức</span>
           </button>
         </nav>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={onOpenSyncModal}
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors sm:text-sm ${badge.classes}`}
+          aria-label={badge.label}
           title="Mở bảng đồng bộ P2P & Hộp thư E2EE"
+          className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors duration-150 md:min-h-[32px] md:px-3 ${badge.classes}`}
         >
-          <BadgeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{badge.label}</span>
+          <BadgeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span aria-hidden="true" className="tabular-nums md:hidden">
+            {badge.shortLabel}
+          </span>
+          <span aria-hidden="true" className="hidden tabular-nums md:inline">
+            {badge.label}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onToggleTheme?.()}
+          aria-label={themeLabel}
+          title={themeLabel}
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-subtle)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+        >
+          {isDark ? (
+            <Sun className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Moon className="h-4 w-4" aria-hidden="true" />
+          )}
         </button>
 
         <button
           type="button"
           onClick={onOpenSettings}
           aria-label="Cài đặt"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
+          title="Cài đặt"
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 text-sm font-medium text-[var(--text-normal)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] sm:min-w-0 sm:px-2.5 md:min-h-[34px]"
         >
-          <Settings className="h-4 w-4" aria-hidden="true" />
+          <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">Cài đặt</span>
         </button>
       </div>

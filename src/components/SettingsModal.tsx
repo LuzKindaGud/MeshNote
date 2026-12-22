@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Info,
   Settings,
   Sparkles,
   Upload,
@@ -27,7 +28,7 @@ export interface SettingsModalProps {
   }) => void | Promise<unknown>;
   onExportJson: () => void | Promise<unknown>;
   onImportJson: (jsonText: string) => void | Promise<unknown>;
-  onSeedSampleNotes: () => void | Promise<unknown>;
+  onSeedSampleNotes: () => void | number | Promise<unknown>;
   isSeeding?: boolean;
 }
 
@@ -62,7 +63,7 @@ export function SettingsModal({
   const [isSaving, setIsSaving] = useState(false);
   const [internalSeeding, setInternalSeeding] = useState(false);
   const [feedback, setFeedback] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'info' | 'error';
     message: string;
   } | null>(null);
 
@@ -159,11 +160,23 @@ export function SettingsModal({
     setInternalSeeding(true);
     setFeedback(null);
     try {
-      await onSeedSampleNotes();
-      setFeedback({
-        type: 'success',
-        message: 'Đã tạo 5 ghi chú mẫu.',
-      });
+      const createdCount = await onSeedSampleNotes();
+      if (createdCount === 0) {
+        setFeedback({
+          type: 'info',
+          message:
+            'Đã có sẵn ghi chú trong không gian làm việc nên không tạo thêm ghi chú mẫu.',
+        });
+      } else {
+        const countLabel =
+          typeof createdCount === 'number' && createdCount > 0
+            ? createdCount
+            : 5;
+        setFeedback({
+          type: 'success',
+          message: `Đã tạo ${countLabel} ghi chú mẫu.`,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -177,9 +190,16 @@ export function SettingsModal({
     }
   };
 
+  const feedbackStyleClasses =
+    feedback?.type === 'success'
+      ? 'border-[var(--status-synced-border)] bg-[var(--status-synced-bg)] text-[var(--status-synced-fg)]'
+      : feedback?.type === 'info'
+        ? 'border-[var(--status-pending-border)] bg-[var(--status-pending-bg)] text-[var(--status-pending-fg)]'
+        : 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-fg)]';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-scrim)] p-4"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -190,14 +210,17 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[var(--shadow-modal)]"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex items-center gap-2">
-            <Settings className="h-5 w-5 text-slate-700" aria-hidden="true" />
+            <Settings
+              className="h-5 w-5 text-[var(--text-muted)]"
+              aria-hidden="true"
+            />
             <h2
               id="settings-modal-title"
-              className="text-lg font-bold text-slate-900"
+              className="text-lg font-semibold tracking-[-0.015em] text-[var(--text-normal)]"
             >
               Cài đặt MeshNote
             </h2>
@@ -207,7 +230,7 @@ export function SettingsModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng cài đặt"
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -217,14 +240,15 @@ export function SettingsModal({
           {feedback && (
             <div
               role="status"
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
-                feedback.type === 'success'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-rose-200 bg-rose-50 text-rose-800'
-              }`}
+              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${feedbackStyleClasses}`}
             >
               {feedback.type === 'success' ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <CheckCircle2
+                  className="h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                />
+              ) : feedback.type === 'info' ? (
+                <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
               ) : (
                 <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
               )}
@@ -236,7 +260,7 @@ export function SettingsModal({
             <div>
               <label
                 htmlFor="settings-device-name"
-                className="mb-1 block text-sm font-semibold text-slate-800"
+                className="mb-1.5 block text-sm font-semibold text-[var(--text-normal)]"
               >
                 Tên thiết bị
               </label>
@@ -246,14 +270,14 @@ export function SettingsModal({
                 value={draftDeviceName}
                 onChange={(event) => setDraftDeviceName(event.target.value)}
                 placeholder="Ví dụ: Laptop-VKU"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 py-2 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:bg-[var(--bg-primary)] focus:outline-none"
               />
             </div>
 
             <div>
               <label
                 htmlFor="settings-gemini-key"
-                className="mb-1 block text-sm font-semibold text-slate-800"
+                className="mb-1.5 block text-sm font-semibold text-[var(--text-normal)]"
               >
                 Gemini API Key (tùy chọn)
               </label>
@@ -264,13 +288,13 @@ export function SettingsModal({
                   value={draftGeminiKey}
                   onChange={(event) => setDraftGeminiKey(event.target.value)}
                   placeholder="AIza..."
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-2 pl-3 pr-11 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--border-strong)] focus:bg-[var(--bg-primary)] focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowKey((prev) => !prev)}
                   aria-label={showKey ? 'Ẩn API Key' : 'Hiện API Key'}
-                  className="absolute right-2 rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  className="absolute right-1.5 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]"
                 >
                   {showKey ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -279,7 +303,7 @@ export function SettingsModal({
                   )}
                 </button>
               </div>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
                 Chỉ lưu cục bộ trên trình duyệt. Nếu để trống, đồ thị tri thức
                 dùng proxy mặc định hoặc bộ phân tích offline.
               </p>
@@ -289,18 +313,18 @@ export function SettingsModal({
               <button
                 type="submit"
                 disabled={isSaving}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
+                className="min-h-[44px] rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-sm font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
               >
                 {isSaving ? 'Đang lưu...' : 'Lưu cài đặt'}
               </button>
             </div>
           </form>
 
-          <div className="border-t border-slate-200 pt-4">
-            <h3 className="text-sm font-semibold text-slate-900">
+          <div className="border-t border-[var(--border-subtle)] pt-4">
+            <h3 className="text-sm font-semibold text-[var(--text-normal)]">
               Sao lưu &amp; Dữ liệu mẫu
             </h3>
-            <p className="mt-1 text-xs text-slate-600">
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
               Xuất hoặc khôi phục toàn bộ thư mục và ghi chú dưới dạng tệp JSON.
             </p>
 
@@ -310,13 +334,13 @@ export function SettingsModal({
                 onClick={() => {
                   void onExportJson();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[36px]"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
                 <span>Xuất JSON</span>
               </button>
 
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100">
+              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[36px]">
                 <Upload className="h-4 w-4" aria-hidden="true" />
                 <span>Nhập JSON</span>
                 <input
@@ -332,7 +356,7 @@ export function SettingsModal({
                 disabled={seedingBusy}
                 aria-label="Tạo 5 ghi chú mẫu"
                 onClick={handleSeedClick}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
               >
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
                 <span>
