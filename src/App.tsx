@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import { KnowledgeGraphView } from './components/KnowledgeGraphView';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NotesWorkspace } from './components/NotesWorkspace';
@@ -68,11 +69,18 @@ export function App() {
     syncState,
     deviceName,
     customGeminiKey,
+    pendingHashPairingCode,
     handleCreatePair,
     handleJoinPair,
     handleUnpair,
     handleSyncNow,
     handleResolveConflict,
+    handleConfirmHashPair,
+    handleDismissHashPair,
+    handleApprovePeer,
+    handleRejectPeer,
+    handleToggleMailboxEnabled,
+    handleResetDevice,
     handleSaveSettings,
     notifyLocalChange,
     refreshConflictCount,
@@ -158,6 +166,49 @@ export function App() {
         hiddenOnMobile={isMobileChromeHidden}
       />
 
+      {syncState.pendingApproval && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="animate-view-in shrink-0 border-b border-[var(--status-conflict-border)] bg-[var(--status-conflict-bg)] px-3 py-2.5 text-[var(--status-conflict-fg)] sm:px-5"
+        >
+          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2 text-xs sm:text-sm">
+              <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0">
+                Thiết bị{' '}
+                <strong className="font-semibold">
+                  {syncState.pendingApproval.deviceName}
+                </strong>{' '}
+                yêu cầu đồng bộ ghi chú. Mã đối chiếu:{' '}
+                <code className="rounded border border-[var(--status-conflict-border)] bg-[var(--bg-primary)] px-1.5 py-0.5 font-mono font-bold tracking-[0.08em] tabular-nums text-[var(--text-normal)]">
+                  {syncState.pendingApproval.sasCode}
+                </code>
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleApprovePeer();
+                }}
+                className="btn-interactive inline-flex min-h-[38px] items-center justify-center rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] md:min-h-[32px]"
+              >
+                Chấp nhận
+              </button>
+              <button
+                type="button"
+                onClick={handleRejectPeer}
+                className="btn-interactive inline-flex min-h-[38px] items-center justify-center rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--status-danger-fg)] hover:opacity-90 md:min-h-[32px]"
+              >
+                Từ chối
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div
         key={activeTab}
         className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -217,6 +268,12 @@ export function App() {
         onUnpair={handleUnpair}
         onSyncNow={handleSyncNow}
         onResolveConflict={handleResolveConflict}
+        pendingHashPairingCode={pendingHashPairingCode}
+        onConfirmHashPair={handleConfirmHashPair}
+        onDismissHashPair={handleDismissHashPair}
+        onApprovePeer={handleApprovePeer}
+        onRejectPeer={handleRejectPeer}
+        onToggleMailboxEnabled={handleToggleMailboxEnabled}
         initialTab={syncModalInitialTab}
       />
 
@@ -229,6 +286,7 @@ export function App() {
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
         onSeedSampleNotes={handleSeedSampleNotes}
+        onResetWorkspace={handleResetDevice}
         isSeeding={isSeeding}
       />
     </div>

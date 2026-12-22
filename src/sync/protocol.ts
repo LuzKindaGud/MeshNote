@@ -26,6 +26,19 @@ export interface NoteSummary {
 
 export type SyncWireMessage =
   | {
+      type: 'PEER_HELLO';
+      deviceId: string;
+      deviceName: string;
+    }
+  | {
+      type: 'PEER_APPROVED';
+      deviceId: string;
+    }
+  | {
+      type: 'PEER_REJECTED';
+      deviceId: string;
+    }
+  | {
       type: 'SYNC_MANIFEST';
       deviceId: string;
       deviceName: string;

@@ -155,7 +155,7 @@ class InMemorySignalingBus {
 
 function createFakeSupabaseClient(): MailboxSupabaseLike {
   return {
-    from: () => ({}),
+    rpc: async () => ({ data: [], error: null }),
   };
 }
 
@@ -294,6 +294,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
         roomHash,
         pairedAt: Date.now(),
         autoSync: true,
+        mailboxEnabled: true,
       },
       db
     );
@@ -409,6 +410,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
       db: dbA,
       deviceId: infoA.deviceId,
       deviceName: infoA.deviceName,
+      requirePeerApproval: false,
       transport: bus.createTransport({ ...infoA, joinedAt: 1 }),
       peerConnectionFactory: () => {
         const pc = new FakeRTCPeerConnection();
@@ -422,6 +424,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
       db: dbB,
       deviceId: infoB.deviceId,
       deviceName: infoB.deviceName,
+      requirePeerApproval: false,
       transport: bus.createTransport({ ...infoB, joinedAt: 2 }),
       peerConnectionFactory: () => {
         const pc = new FakeRTCPeerConnection();
@@ -495,6 +498,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
     const coordinator = new SyncCoordinator({
       db,
       supabase: createFakeSupabaseClient(),
+      requirePeerApproval: false,
       transportFactory: () => ({
         connect: async (h) => {
           handlers = h;
@@ -518,8 +522,10 @@ describe('WebRTCManager & SyncCoordinator', () => {
     await coordinator.start();
     expect(coordinator.getState().mode).toBe('local');
 
-    // Pair with valid code -> converts 'local' notes to 'pending', pulls mailbox
-    const pairing = await coordinator.pairWithCode('23456789ab');
+    // Pair with valid code -> converts 'local' notes to 'pending', pulls mailbox (opt-in enabled)
+    const pairing = await coordinator.pairWithCode('23456789ab', {
+      mailboxEnabled: true,
+    });
     expect(pairing.pairingCode).toBe('23456-789AB');
     expect((await db.notes.get(prePairNote.id))?.syncStatus).toBe('pending');
     expect(pullAndDelete).toHaveBeenCalledTimes(1);
@@ -617,7 +623,16 @@ describe('WebRTCManager & SyncCoordinator', () => {
     await db.meta.put({ key: 'deviceName', value: 'Strict A' });
     const pairingCode = '23456-789AE';
     const roomHash = await deriveRoomHash(pairingCode);
-    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, db);
+    await setPairing(
+      {
+        pairingCode,
+        roomHash,
+        pairedAt: 1000,
+        autoSync: true,
+        mailboxEnabled: true,
+      },
+      db
+    );
 
     let connectCount = 0;
     let destroyCount = 0;
@@ -715,7 +730,13 @@ describe('WebRTCManager & SyncCoordinator', () => {
     const pairingCode = '23456-789AF';
     const roomHash = await deriveRoomHash(pairingCode);
     await setPairing(
-      { pairingCode, roomHash, pairedAt: 1000, autoSync: true },
+      {
+        pairingCode,
+        roomHash,
+        pairedAt: 1000,
+        autoSync: true,
+        mailboxEnabled: true,
+      },
       dbOffline
     );
 
@@ -819,23 +840,19 @@ describe('WebRTCManager & SyncCoordinator', () => {
 
     const insertedRows: Array<Record<string, unknown>> = [];
     const fakeSupabase: MailboxSupabaseLike = {
-      from: () => ({
-        insert: vi.fn(async (row: Record<string, unknown>) => {
-          insertedRows.push(row);
-          return { data: null, error: null };
-        }),
-        select: vi.fn(() => {
-          const chain = {
-            eq: () => chain,
-            neq: () => chain,
-            order: async () => ({ data: [], error: null }),
-          };
-          return chain;
-        }),
-        delete: vi.fn(() => ({
-          in: async () => ({ data: null, error: null }),
-        })),
-      }),
+      async rpc(fn: string, params: Record<string, unknown> = {}) {
+        if (fn === 'mailbox_push') {
+          insertedRows.push(params);
+          return { data: `row-${insertedRows.length}`, error: null };
+        }
+        if (fn === 'mailbox_pull') {
+          return { data: [], error: null };
+        }
+        if (fn === 'mailbox_ack_delete') {
+          return { data: 0, error: null };
+        }
+        return { data: null, error: { message: `Unknown RPC: ${fn}` } };
+      },
     };
 
     const coordinator = new SyncCoordinator({
@@ -853,7 +870,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
     });
 
     await coordinator.start();
-    await coordinator.pairWithCode('23456-789AG');
+    await coordinator.pairWithCode('23456-789AG', { mailboxEnabled: true });
 
     const folder = await createFolder('Room A Folder', db);
     const pushedNote = await createNote(
@@ -881,14 +898,14 @@ describe('WebRTCManager & SyncCoordinator', () => {
     expect((await db.notes.get(pushedNote.id))?.lastMailboxHash).toBeNull();
     expect((await db.folders.get(folder.id))?.lastMailboxUpdatedAt).toBeNull();
 
-    await coordinator.pairWithCode('34567-89ABH');
+    await coordinator.pairWithCode('34567-89ABH', { mailboxEnabled: true });
     expect((await db.notes.get(pushedNote.id))?.syncStatus).toBe('pending');
     expect((await db.notes.get(syncedNote.id))?.syncStatus).toBe('pending');
     expect((await db.folders.get(folder.id))?.syncStatus).toBe('pending');
 
     await coordinator.syncNow();
     expect(insertedRows).toHaveLength(2);
-    expect(insertedRows[1].room_hash).toBe(
+    expect(insertedRows[1].p_room_hash).toBe(
       await deriveRoomHash('34567-89ABH')
     );
 
@@ -901,7 +918,16 @@ describe('WebRTCManager & SyncCoordinator', () => {
     await db.meta.put({ key: 'deviceName', value: 'Laptop' });
     const pairingCode = '23456-789AJ';
     const roomHash = await deriveRoomHash(pairingCode);
-    await setPairing({ pairingCode, roomHash, pairedAt: 1000, autoSync: true }, db);
+    await setPairing(
+      {
+        pairingCode,
+        roomHash,
+        pairedAt: 1000,
+        autoSync: true,
+        mailboxEnabled: true,
+      },
+      db
+    );
 
     let handlers: SignalingHandlers | null = null;
     const pcs: FakeRTCPeerConnection[] = [];
@@ -1054,6 +1080,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
     const coordA = new SyncCoordinator({
       db: dbA,
       supabase: createFakeSupabaseClient(),
+      requirePeerApproval: false,
       transportFactory: ({ localPresence }) => bus.createTransport(localPresence),
       mailboxFactory: () => ({
         pushPending: async () => ({
@@ -1080,6 +1107,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
     const coordB = new SyncCoordinator({
       db: dbB,
       supabase: createFakeSupabaseClient(),
+      requirePeerApproval: false,
       transportFactory: ({ localPresence }) => bus.createTransport(localPresence),
       mailboxFactory: () => ({
         pushPending: async () => ({
@@ -1144,6 +1172,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
       db: dbSel,
       deviceId: '0000-sel-a',
       deviceName: 'Sel A',
+      requirePeerApproval: false,
       transport: {
         connect: async (h) => {
           selHandlers = h;
@@ -1246,6 +1275,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
         roomHash: await deriveRoomHash(pairingCode),
         pairedAt: 1000,
         autoSync: true,
+        mailboxEnabled: true,
       },
       db
     );
@@ -1291,6 +1321,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
         roomHash: await deriveRoomHash(pairingCode),
         pairedAt: 1000,
         autoSync: true,
+        mailboxEnabled: true,
       },
       db
     );
@@ -1469,6 +1500,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
     const coordErr = new SyncCoordinator({
       db: dbErr,
       supabase: createFakeSupabaseClient(),
+      requirePeerApproval: false,
       transportFactory: () => ({
         connect: async (h) => {
           errHandlers = h;
@@ -1576,33 +1608,23 @@ describe('WebRTCManager & SyncCoordinator', () => {
     let selectCount = 0;
 
     const fakeSupabase: MailboxSupabaseLike = {
-      from: () => ({
-        insert: async () => ({ data: null, error: null }),
-        select: () => {
+      async rpc(fn: string) {
+        if (fn === 'mailbox_pull') {
           selectCount += 1;
-          const currentCall = selectCount;
-          const builder = {
-            eq: () => builder,
-            neq: () => builder,
-            order: () => {
-              if (currentCall === 1) {
-                notifySelectStarted();
-                return new Promise((resolve) => {
-                  resolveRoomASelect = resolve;
-                });
-              }
-              return Promise.resolve({ data: [], error: null });
-            },
-          };
-          return builder;
-        },
-        delete: () => ({
-          in: async () => {
-            deleteCalled = true;
-            return { data: null, error: null };
-          },
-        }),
-      }),
+          if (selectCount === 1) {
+            notifySelectStarted();
+            return new Promise((resolve) => {
+              resolveRoomASelect = resolve;
+            });
+          }
+          return { data: [], error: null };
+        }
+        if (fn === 'mailbox_ack_delete') {
+          deleteCalled = true;
+          return { data: 0, error: null };
+        }
+        return { data: null, error: null };
+      },
     };
 
     const coordinator = new SyncCoordinator({
@@ -1620,7 +1642,9 @@ describe('WebRTCManager & SyncCoordinator', () => {
     });
 
     await coordinator.start();
-    const pairPromise = coordinator.pairWithCode(roomACode);
+    const pairPromise = coordinator.pairWithCode(roomACode, {
+      mailboxEnabled: true,
+    });
     // Deterministically wait until MailboxClient.pullAndDelete reaches Room A select()
     await selectStarted;
     expect(selectCount).toBe(1);
@@ -1807,7 +1831,7 @@ describe('WebRTCManager & SyncCoordinator', () => {
     });
     expect(receivedByPlain).toHaveLength(0);
 
-    // 2. mailbox-notify stays unencrypted lightweight metadata
+    // 2. mailbox-notify MUST also be AES-256-GCM encrypted to prevent metadata leaks
     const notifyEvent: SignalingBroadcastEvent = {
       type: 'mailbox-notify',
       fromDeviceId: 'dev-a',
@@ -1815,8 +1839,12 @@ describe('WebRTCManager & SyncCoordinator', () => {
     };
     await transportA.sendSignal(notifyEvent);
     const notifyWire = sentWireMessages[3].payload as Record<string, unknown>;
-    expect(notifyWire.encrypted).toBeUndefined();
-    expect(notifyWire).toEqual(notifyEvent);
+    expect(notifyWire.encrypted).toBe(true);
+    expect(typeof notifyWire.iv).toBe('string');
+    expect(typeof notifyWire.ciphertext).toBe('string');
+    await vi.waitFor(() => {
+      expect(receivedByB).toHaveLength(4);
+    });
     expect(receivedByB[3]).toEqual(notifyEvent);
 
     // 3. Plaintext downgrade attack sent by unencrypted peer to E2EE peer B must be rejected + warned
@@ -1920,5 +1948,254 @@ describe('WebRTCManager & SyncCoordinator', () => {
     ).toBe(true);
 
     await coordinator.destroy();
+  });
+
+  it('defaults_to_p2p_only_with_zero_mailbox_calls_until_opted_in', async () => {
+    const db = createTestDb();
+    await db.meta.put({ key: 'deviceId', value: '0000-p2p-only' });
+    await db.meta.put({ key: 'deviceName', value: 'Secure Laptop' });
+
+    const pushPending = vi.fn().mockResolvedValue({
+      pushedNotes: 1,
+      pushedFolders: 0,
+      rowCount: 1,
+    });
+    const pullAndDelete = vi.fn().mockResolvedValue({
+      processedRows: 0,
+      skippedCorruptRows: 0,
+      appliedNoteIds: [],
+      newConflictIds: [],
+    });
+
+    let triggerPeers: ((peers: PeerPresenceInfo[]) => void) | undefined;
+    const coordinator = new SyncCoordinator({
+      db,
+      supabase: createFakeSupabaseClient(),
+      natFallbackTimeoutMs: 60,
+      transportFactory: () => ({
+        connect: async (h) => {
+          triggerPeers = h.onPeersChanged;
+          h.onStatus?.('SUBSCRIBED');
+        },
+        sendSignal: async () => {},
+        destroy: async () => {},
+      }),
+      mailboxFactory: () => ({ pushPending, pullAndDelete }),
+      peerConnectionFactory: () =>
+        new FakeRTCPeerConnection() as unknown as RTCPeerConnection,
+      isOnline: () => true,
+    });
+
+    await coordinator.start();
+    const pairing = await coordinator.pairWithCode('23456-789AZ');
+    expect(pairing.mailboxEnabled).toBe(false);
+
+    await createNote({ title: 'Secret Local', content: 'Stay local' }, db);
+    triggerPeers?.([
+      { deviceId: 'ffff-remote', deviceName: 'Remote', joinedAt: 2000 },
+    ]);
+
+    await new Promise((r) => setTimeout(r, 150));
+    expect(pushPending).not.toHaveBeenCalled();
+    expect(pullAndDelete).not.toHaveBeenCalled();
+    expect(coordinator.getState().mode).toBe('waiting');
+    expect(
+      coordinator.getState().logs.some((l) => l.tag === 'P2P-ONLY')
+    ).toBe(true);
+
+    // Explicit opt-in enables mailbox RPC fallback
+    await coordinator.setMailboxEnabled(true);
+    expect(pullAndDelete).toHaveBeenCalledTimes(1);
+    await coordinator.syncNow();
+    expect(pushPending).toHaveBeenCalledTimes(1);
+
+    await coordinator.destroy();
+  });
+
+  it('blocks_sync_until_both_peers_approve_with_matching_sas', async () => {
+    const dbA = createTestDb();
+    const dbB = createTestDb();
+    await dbA.meta.put({ key: 'deviceId', value: '0000-peer-a' });
+    await dbA.meta.put({ key: 'deviceName', value: 'Laptop A' });
+    await dbB.meta.put({ key: 'deviceId', value: 'ffff-peer-b' });
+    await dbB.meta.put({ key: 'deviceName', value: 'Phone B' });
+
+    await createNote({ title: 'Private Note A', content: 'Top secret' }, dbA);
+
+    const bus = new InMemorySignalingBus();
+    const pcsA: FakeRTCPeerConnection[] = [];
+    const pcsB: FakeRTCPeerConnection[] = [];
+    const approvalsA: Array<{ deviceId: string; sasCode: string }> = [];
+    const approvalsB: Array<{ deviceId: string; sasCode: string }> = [];
+    const roomHash = await deriveRoomHash('23456-789AP');
+
+    const mgrA = new WebRTCManager({
+      db: dbA,
+      deviceId: '0000-peer-a',
+      deviceName: 'Laptop A',
+      roomHash,
+      requirePeerApproval: true,
+      isPeerTrusted: async () => false,
+      onPeerApprovalRequired: (req) => approvalsA.push(req),
+      transport: bus.createTransport({
+        deviceId: '0000-peer-a',
+        deviceName: 'Thiết bị từ xa',
+        joinedAt: 1000,
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsA.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    const mgrB = new WebRTCManager({
+      db: dbB,
+      deviceId: 'ffff-peer-b',
+      deviceName: 'Phone B',
+      roomHash,
+      requirePeerApproval: true,
+      isPeerTrusted: async () => false,
+      onPeerApprovalRequired: (req) => approvalsB.push(req),
+      transport: bus.createTransport({
+        deviceId: 'ffff-peer-b',
+        deviceName: 'Thiết bị từ xa',
+        joinedAt: 1001,
+      }),
+      peerConnectionFactory: () => {
+        const pc = new FakeRTCPeerConnection();
+        pcsB.push(pc);
+        return pc as unknown as RTCPeerConnection;
+      },
+      log: () => {},
+    });
+
+    await mgrA.start();
+    await mgrB.start();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const dcA = pcsA[0].createdChannels[0];
+    const dcB = new FakeDataChannel('meshnote-sync', true);
+    pcsB[0].ondatachannel?.({
+      channel: dcB as unknown as RTCDataChannel,
+    } as RTCDataChannelEvent);
+    dcA.openPair(dcB);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Before approval: BOTH received matching SAS code, and NO notes leaked to B
+    expect(approvalsA).toHaveLength(1);
+    expect(approvalsB).toHaveLength(1);
+    expect(approvalsA[0].sasCode).toBe(approvalsB[0].sasCode);
+    expect(await dbB.notes.count()).toBe(0);
+
+    // Only one side approving is NOT enough
+    expect(mgrA.approvePendingPeer('ffff-peer-b')).toBe(true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await dbB.notes.count()).toBe(0);
+
+    // Once both sides approve, sync succeeds cleanly
+    expect(mgrB.approvePendingPeer('0000-peer-a')).toBe(true);
+    await new Promise((r) => setTimeout(r, 80));
+    const notesOnB = await dbB.notes.toArray();
+    expect(notesOnB).toHaveLength(1);
+    expect(notesOnB[0].title).toBe('Private Note A');
+
+    await mgrA.destroy();
+    await mgrB.destroy();
+  });
+
+  it('tracks_anonymous_presence_and_encrypts_mailbox_notify', async () => {
+    const { deriveAesKey } = await import('../../crypto/e2ee');
+    const aesKey = await deriveAesKey('23456-789AQ');
+    const roomHash = await deriveRoomHash('23456-789AQ');
+
+    const trackedPayloads: Array<Record<string, unknown>> = [];
+    const sentFrames: Array<Record<string, unknown>> = [];
+    const broadcastHandlers = new Map<
+      string,
+      Array<(msg: { payload: unknown }) => void>
+    >();
+
+    const fakeChannel = {
+      on(type: string, filter: { event: string }, cb: (msg: { payload: unknown }) => void) {
+        if (type === 'broadcast') {
+          const list = broadcastHandlers.get(filter.event) ?? [];
+          list.push(cb);
+          broadcastHandlers.set(filter.event, list);
+        }
+        return fakeChannel;
+      },
+      subscribe(cb: (status: string) => void) {
+        cb('SUBSCRIBED');
+        return fakeChannel;
+      },
+      presenceState: () => ({}),
+      track: async (payload: Record<string, unknown>) => {
+        trackedPayloads.push(payload);
+      },
+      untrack: async () => {},
+      unsubscribe: async () => {},
+      send: async (frame: Record<string, unknown>) => {
+        sentFrames.push(frame);
+      },
+    };
+
+    const fakeSupabase = {
+      channel: () => fakeChannel,
+      removeChannel: async () => {},
+    } as unknown as MailboxSupabaseLike;
+
+    const warnings: string[] = [];
+    const receivedSignals: SignalingBroadcastEvent[] = [];
+
+    const transport = new SupabaseSignalingTransport({
+      supabase: fakeSupabase,
+      roomHash,
+      localPresence: {
+        deviceId: 'dev-secret-name',
+        deviceName: 'Sangs Private Laptop',
+        joinedAt: 1000,
+      },
+      aesKey,
+      onWarn: (msg) => warnings.push(msg),
+    });
+
+    await transport.connect({
+      onSignal: (ev) => receivedSignals.push(ev),
+    });
+
+    // Presence MUST NOT leak plaintext deviceName
+    expect(trackedPayloads).toHaveLength(1);
+    expect(trackedPayloads[0]).not.toHaveProperty('deviceName');
+    expect(trackedPayloads[0].deviceId).toBe('dev-secret-name');
+
+    // Outgoing mailbox-notify MUST be encrypted
+    await transport.sendSignal({
+      type: 'mailbox-notify',
+      fromDeviceId: 'dev-secret-name',
+      sentAt: 1234,
+    });
+    expect(sentFrames).toHaveLength(1);
+    expect((sentFrames[0].payload as Record<string, unknown>).encrypted).toBe(
+      true
+    );
+
+    // Incoming plaintext mailbox-notify MUST be rejected
+    for (const cb of broadcastHandlers.get('mailbox-notify') ?? []) {
+      cb({
+        payload: {
+          type: 'mailbox-notify',
+          fromDeviceId: 'attacker',
+          sentAt: 9999,
+        },
+      });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(receivedSignals).toHaveLength(0);
+    expect(warnings.some((w) => w.includes('mailbox-notify'))).toBe(true);
+
+    await transport.destroy();
   });
 });

@@ -1,7 +1,12 @@
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
-import { decryptJson, encryptJson } from '../crypto/e2ee';
+import { computePeerSasCode, decryptJson, encryptJson } from '../crypto/e2ee';
 import type { MeshNoteDB } from '../db/database';
-import type { NoteRecord, NoteSnapshot, ProtocolLogEntry } from '../types/index';
+import type {
+  NoteRecord,
+  NoteSnapshot,
+  PendingPeerApproval,
+  ProtocolLogEntry,
+} from '../types/index';
 import {
   toFolderWireRecord,
   toNoteSnapshot,
@@ -37,7 +42,8 @@ export interface PeerPresenceInfo {
 export type EncryptedSignalingEventType =
   | 'sdp-offer'
   | 'sdp-answer'
-  | 'ice-candidate';
+  | 'ice-candidate'
+  | 'mailbox-notify';
 
 export interface EncryptedSignalWireEnvelope {
   encrypted: true;
@@ -75,7 +81,10 @@ function isEncryptedSignalEventType(
   type: SignalingBroadcastEvent['type']
 ): type is EncryptedSignalingEventType {
   return (
-    type === 'sdp-offer' || type === 'sdp-answer' || type === 'ice-candidate'
+    type === 'sdp-offer' ||
+    type === 'sdp-answer' ||
+    type === 'ice-candidate' ||
+    type === 'mailbox-notify'
   );
 }
 
@@ -210,7 +219,11 @@ export class SupabaseSignalingTransport implements SignalingTransport {
         if (!existing || entry.joinedAt >= existing.joinedAt) {
           byId.set(entry.deviceId, {
             deviceId: entry.deviceId,
-            deviceName: entry.deviceName || 'Thiết bị khác',
+            deviceName:
+              typeof entry.deviceName === 'string' &&
+              entry.deviceName.trim().length > 0
+                ? entry.deviceName
+                : 'Thiết bị từ xa',
             joinedAt: typeof entry.joinedAt === 'number' ? entry.joinedAt : 0,
           });
         }
@@ -292,8 +305,12 @@ export class SupabaseSignalingTransport implements SignalingTransport {
         this.handlers.onStatus?.(mappedStatus, err);
 
         if (status === 'SUBSCRIBED') {
+          // Track anonymous presence only (no plaintext deviceName on Supabase Realtime)
           void channel
-            .track(this.localPresence)
+            .track({
+              deviceId: this.localPresence.deviceId,
+              joinedAt: this.localPresence.joinedAt,
+            })
             .then(() => {
               if (!this.destroyed) {
                 this.emitRemotePeers();
@@ -455,6 +472,12 @@ export interface WebRTCManagerDeps {
   deviceId: string;
   deviceName: string;
   transport: SignalingTransport;
+  roomHash?: string;
+  requirePeerApproval?: boolean;
+  isPeerTrusted?: (deviceId: string) => Promise<boolean>;
+  onPeerApprovalRequired?: (req: PendingPeerApproval) => void;
+  onPeerRejected?: (deviceId: string) => void;
+  onPeerIdentity?: (peer: { deviceId: string; deviceName: string }) => void;
   iceServers?: RTCIceServer[];
   peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   log: SyncLogFn;
@@ -492,6 +515,12 @@ export class WebRTCManager {
   private readonly deviceId: string;
   private readonly deviceName: string;
   private readonly transport: SignalingTransport;
+  private readonly roomHash: string;
+  private readonly requirePeerApproval: boolean;
+  private readonly isPeerTrusted?: WebRTCManagerDeps['isPeerTrusted'];
+  private readonly onPeerApprovalRequired?: WebRTCManagerDeps['onPeerApprovalRequired'];
+  private readonly onPeerRejected?: WebRTCManagerDeps['onPeerRejected'];
+  private readonly onPeerIdentity?: WebRTCManagerDeps['onPeerIdentity'];
   private readonly iceServers: RTCIceServer[];
   private readonly peerConnectionFactory: (
     config: RTCConfiguration
@@ -511,6 +540,11 @@ export class WebRTCManager {
   private _channelState: WebRTCChannelState = 'idle';
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private sentFolderVersions = new Map<string, number>();
+  private localApproved = false;
+  private remoteApproved = false;
+  private pendingRemotePeer: { deviceId: string; deviceName: string } | null =
+    null;
+  private manifestStarted = false;
   private destroyed = false;
 
   constructor(deps: WebRTCManagerDeps) {
@@ -518,6 +552,12 @@ export class WebRTCManager {
     this.deviceId = deps.deviceId;
     this.deviceName = deps.deviceName;
     this.transport = deps.transport;
+    this.roomHash = deps.roomHash ?? '';
+    this.requirePeerApproval = deps.requirePeerApproval ?? true;
+    this.isPeerTrusted = deps.isPeerTrusted;
+    this.onPeerApprovalRequired = deps.onPeerApprovalRequired;
+    this.onPeerRejected = deps.onPeerRejected;
+    this.onPeerIdentity = deps.onPeerIdentity;
     this.iceServers = deps.iceServers ?? buildIceServers();
     this.peerConnectionFactory =
       deps.peerConnectionFactory ??
@@ -751,9 +791,92 @@ export class WebRTCManager {
     }
   }
 
+  private resetApprovalState(): void {
+    this.localApproved = !this.requirePeerApproval;
+    this.remoteApproved = !this.requirePeerApproval;
+    this.pendingRemotePeer = null;
+    this.manifestStarted = false;
+  }
+
+  private isSyncAuthorized(): boolean {
+    return !this.requirePeerApproval || (this.localApproved && this.remoteApproved);
+  }
+
+  private startAuthorizedSync(): void {
+    if (this.manifestStarted || !this.isSyncAuthorized()) {
+      return;
+    }
+    this.manifestStarted = true;
+    this.log(
+      'webrtc',
+      'SECURITY',
+      'Cả hai thiết bị đã xác thực — bắt đầu đồng bộ manifest.'
+    );
+    void this.sendManifest().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log('warn', 'SYNC', `Lỗi gửi SYNC_MANIFEST ban đầu: ${msg}`);
+    });
+  }
+
+  approvePendingPeer(deviceId: string): boolean {
+    if (
+      this.destroyed ||
+      !this.dc ||
+      this.dc.readyState !== 'open' ||
+      !this.pendingRemotePeer ||
+      this.pendingRemotePeer.deviceId !== deviceId
+    ) {
+      return false;
+    }
+    this.pendingRemotePeer = null;
+    this.localApproved = true;
+    this.sendWireMessage({
+      type: 'PEER_APPROVED',
+      deviceId: this.deviceId,
+    });
+    this.log(
+      'info',
+      'SECURITY',
+      `Đã chấp thuận thiết bị từ xa (${deviceId.slice(0, 8)}…).`
+    );
+    if (this.remoteApproved) {
+      this.startAuthorizedSync();
+    }
+    return true;
+  }
+
+  rejectPendingPeer(deviceId: string): void {
+    if (
+      this.pendingRemotePeer &&
+      this.pendingRemotePeer.deviceId === deviceId
+    ) {
+      this.pendingRemotePeer = null;
+    }
+    this.localApproved = false;
+    this.remoteApproved = false;
+    this.manifestStarted = false;
+    if (this.dc && this.dc.readyState === 'open' && !this.destroyed) {
+      this.sendWireMessage({
+        type: 'PEER_REJECTED',
+        deviceId: this.deviceId,
+      });
+    }
+    this.log(
+      'warn',
+      'SECURITY',
+      `Đã từ chối yêu cầu đồng bộ từ thiết bị (${deviceId.slice(0, 8)}…).`
+    );
+    const dc = this.dc;
+    this.closePeerConnection();
+    if (dc) {
+      this.setChannelState('closed');
+    }
+  }
+
   private setupDataChannel(channel: RTCDataChannel): void {
     this.dc = channel;
     this.reassembler = new MessageReassembler();
+    this.resetApprovalState();
     let opened = false;
 
     const handleOpen = () => {
@@ -767,10 +890,20 @@ export class WebRTCManager {
         `Kênh "${channel.label}" đã mở (ordered=${String(channel.ordered)}).`
       );
       this.setChannelState('open');
-      void this.sendManifest().catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.log('warn', 'SYNC', `Lỗi gửi SYNC_MANIFEST ban đầu: ${msg}`);
-      });
+      if (this.requirePeerApproval) {
+        this.log(
+          'info',
+          'SECURITY',
+          'Gửi PEER_HELLO — chờ xác thực chấp thuận từ hai thiết bị trước khi đồng bộ.'
+        );
+        this.sendWireMessage({
+          type: 'PEER_HELLO',
+          deviceId: this.deviceId,
+          deviceName: this.deviceName,
+        });
+      } else {
+        this.startAuthorizedSync();
+      }
     };
 
     channel.onopen = handleOpen;
@@ -972,6 +1105,136 @@ export class WebRTCManager {
     msg: SyncWireMessage,
     bytesReceived: number
   ): Promise<void> {
+    if (msg.type === 'PEER_HELLO') {
+      if (
+        !msg.deviceId ||
+        msg.deviceId === this.deviceId ||
+        (this.activePeer && msg.deviceId !== this.activePeer.deviceId)
+      ) {
+        this.log(
+          'warn',
+          'SECURITY',
+          'Từ chối PEER_HELLO có định danh thiết bị không hợp lệ.'
+        );
+        return;
+      }
+      const peerName =
+        typeof msg.deviceName === 'string' && msg.deviceName.trim().length > 0
+          ? msg.deviceName.trim()
+          : 'Thiết bị từ xa';
+      if (this.activePeer && this.activePeer.deviceId === msg.deviceId) {
+        this.activePeer = { ...this.activePeer, deviceName: peerName };
+      }
+      this.onPeerIdentity?.({ deviceId: msg.deviceId, deviceName: peerName });
+
+      if (!this.requirePeerApproval) {
+        this.localApproved = true;
+        this.remoteApproved = true;
+        this.startAuthorizedSync();
+        return;
+      }
+
+      const trusted = (await this.isPeerTrusted?.(msg.deviceId)) ?? false;
+      if (this.destroyed || !this.dc || this.dc.readyState !== 'open') {
+        return;
+      }
+      if (trusted) {
+        this.pendingRemotePeer = null;
+        this.localApproved = true;
+        this.sendWireMessage({
+          type: 'PEER_APPROVED',
+          deviceId: this.deviceId,
+        });
+        this.log(
+          'info',
+          'SECURITY',
+          `Thiết bị "${peerName}" đã nằm trong danh sách tin cậy.`
+        );
+        if (this.remoteApproved) {
+          this.startAuthorizedSync();
+        }
+      } else {
+        const sasCode = await computePeerSasCode(
+          this.roomHash,
+          this.deviceId,
+          msg.deviceId
+        );
+        if (this.destroyed || !this.dc || this.dc.readyState !== 'open') {
+          return;
+        }
+        this.pendingRemotePeer = {
+          deviceId: msg.deviceId,
+          deviceName: peerName,
+        };
+        this.log(
+          'warn',
+          'SECURITY',
+          `Chờ bạn chấp thuận thiết bị "${peerName}" (mã đối chiếu SAS: ${sasCode}).`
+        );
+        this.onPeerApprovalRequired?.({
+          deviceId: msg.deviceId,
+          deviceName: peerName,
+          sasCode,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'PEER_APPROVED') {
+      if (
+        !msg.deviceId ||
+        msg.deviceId === this.deviceId ||
+        (this.activePeer && msg.deviceId !== this.activePeer.deviceId)
+      ) {
+        return;
+      }
+      this.remoteApproved = true;
+      this.log(
+        'info',
+        'SECURITY',
+        `Thiết bị từ xa (${msg.deviceId.slice(0, 8)}…) đã chấp thuận kết nối.`
+      );
+      if (this.localApproved) {
+        this.startAuthorizedSync();
+      }
+      return;
+    }
+
+    if (msg.type === 'PEER_REJECTED') {
+      if (
+        !msg.deviceId ||
+        msg.deviceId === this.deviceId ||
+        (this.activePeer && msg.deviceId !== this.activePeer.deviceId)
+      ) {
+        return;
+      }
+      this.log(
+        'warn',
+        'SECURITY',
+        `Thiết bị từ xa (${msg.deviceId.slice(0, 8)}…) đã từ chối đồng bộ.`
+      );
+      this.pendingRemotePeer = null;
+      this.localApproved = false;
+      this.remoteApproved = false;
+      this.manifestStarted = false;
+      this.onPeerRejected?.(msg.deviceId);
+      const dc = this.dc;
+      this.closePeerConnection();
+      if (dc) {
+        this.setChannelState('closed');
+      }
+      return;
+    }
+
+    if (!this.isSyncAuthorized()) {
+      this.log(
+        'warn',
+        'SECURITY',
+        `Bỏ qua ${msg.type} vì thiết bị chưa được chấp thuận đồng bộ.`
+      );
+      return;
+    }
+
     switch (msg.type) {
       case 'SYNC_MANIFEST': {
         this.log(
@@ -1227,7 +1490,12 @@ export class WebRTCManager {
   }
 
   async sendManifest(): Promise<boolean> {
-    if (!this.dc || this.dc.readyState !== 'open' || this.destroyed) {
+    if (
+      !this.dc ||
+      this.dc.readyState !== 'open' ||
+      this.destroyed ||
+      !this.isSyncAuthorized()
+    ) {
       return false;
     }
     const [folders, notes] = await Promise.all([
@@ -1246,7 +1514,12 @@ export class WebRTCManager {
   }
 
   async sendPendingChanges(): Promise<boolean> {
-    if (!this.dc || this.dc.readyState !== 'open' || this.destroyed) {
+    if (
+      !this.dc ||
+      this.dc.readyState !== 'open' ||
+      this.destroyed ||
+      !this.isSyncAuthorized()
+    ) {
       return false;
     }
     const [pendingFolders, pendingNotes] = await Promise.all([
@@ -1281,6 +1554,7 @@ export class WebRTCManager {
   private closePeerConnection(): void {
     this.pendingIceCandidates = [];
     this.sentFolderVersions.clear();
+    this.resetApprovalState();
 
     const dc = this.dc;
     this.dc = null;

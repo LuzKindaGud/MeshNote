@@ -13,6 +13,7 @@ import {
   Info,
   Settings,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ export interface SettingsModalProps {
   onExportJson: () => void | Promise<unknown>;
   onImportJson: (jsonText: string) => void | Promise<unknown>;
   onSeedSampleNotes: () => void | number | Promise<unknown>;
+  onResetWorkspace?: () => void | Promise<unknown>;
   isSeeding?: boolean;
 }
 
@@ -55,6 +57,7 @@ export function SettingsModal({
   onExportJson,
   onImportJson,
   onSeedSampleNotes,
+  onResetWorkspace,
   isSeeding = false,
 }: SettingsModalProps) {
   const [draftDeviceName, setDraftDeviceName] = useState(deviceName);
@@ -62,6 +65,8 @@ export function SettingsModal({
   const [showKey, setShowKey] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [internalSeeding, setInternalSeeding] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'info' | 'error';
     message: string;
@@ -72,6 +77,7 @@ export function SettingsModal({
       setDraftDeviceName(deviceName);
       setDraftGeminiKey(customGeminiKey ?? '');
       setFeedback(null);
+      setConfirmReset(false);
     }
   }, [isOpen, deviceName, customGeminiKey]);
 
@@ -365,6 +371,77 @@ export function SettingsModal({
               </button>
             </div>
           </div>
+
+          {onResetWorkspace && (
+            <div className="border-t border-[var(--border-subtle)] pt-4">
+              <h3 className="text-sm font-semibold text-[var(--text-normal)]">
+                Bảo mật &amp; Đặt lại thiết bị
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                Xóa toàn bộ ghi chú, thư mục, liên kết ghép nối và danh sách
+                thiết bị tin cậy trên trình duyệt này để bắt đầu lại từ trống.
+              </p>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {!confirmReset ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 text-xs font-semibold text-[var(--status-danger-fg)] hover:opacity-90 md:min-h-[36px]"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Đặt lại về trống (0 ghi chú)</span>
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isResetting}
+                      onClick={() => {
+                        setIsResetting(true);
+                        setFeedback(null);
+                        void Promise.resolve(onResetWorkspace())
+                          .then(() => {
+                            setConfirmReset(false);
+                            setFeedback({
+                              type: 'success',
+                              message:
+                                'Đã đặt lại thiết bị về trạng thái trống (0 ghi chú).',
+                            });
+                          })
+                          .catch((err) => {
+                            setFeedback({
+                              type: 'error',
+                              message:
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Không thể đặt lại thiết bị.',
+                            });
+                          })
+                          .finally(() => setIsResetting(false));
+                      }}
+                      className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[var(--status-danger-solid)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--status-danger-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {isResetting
+                          ? 'Đang đặt lại...'
+                          : 'Xác nhận xóa sạch máy này'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isResetting}
+                      onClick={() => setConfirmReset(false)}
+                      className="btn-interactive inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

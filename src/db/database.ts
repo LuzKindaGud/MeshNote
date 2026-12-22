@@ -376,6 +376,112 @@ export async function setPairing(
 }
 
 /**
+ * Retrieves trusted peer device IDs grouped by roomHash.
+ */
+export async function getTrustedPeers(
+  database: MeshNoteDB = db
+): Promise<Record<string, string[]>> {
+  const entry = await database.meta.get('trustedPeers');
+  if (!entry || entry.key !== 'trustedPeers' || !entry.value) {
+    return {};
+  }
+  return entry.value;
+}
+
+/**
+ * Checks whether a remote deviceId has been explicitly approved for the given roomHash.
+ */
+export async function isPeerTrustedForRoom(
+  roomHash: string,
+  peerDeviceId: string,
+  database: MeshNoteDB = db
+): Promise<boolean> {
+  const map = await getTrustedPeers(database);
+  const list = map[roomHash];
+  return Array.isArray(list) && list.includes(peerDeviceId);
+}
+
+/**
+ * Marks a remote deviceId as explicitly approved for the given roomHash.
+ */
+export async function trustPeerForRoom(
+  roomHash: string,
+  peerDeviceId: string,
+  database: MeshNoteDB = db
+): Promise<void> {
+  if (!roomHash || !peerDeviceId) {
+    return;
+  }
+  await database.transaction('rw', database.meta, async () => {
+    const entry = await database.meta.get('trustedPeers');
+    const existing: Record<string, string[]> =
+      entry && entry.key === 'trustedPeers' && entry.value
+        ? { ...entry.value }
+        : {};
+    const currentList = Array.isArray(existing[roomHash])
+      ? [...existing[roomHash]]
+      : [];
+    if (!currentList.includes(peerDeviceId)) {
+      currentList.push(peerDeviceId);
+    }
+    existing[roomHash] = currentList;
+    await database.meta.put({ key: 'trustedPeers', value: existing });
+  });
+}
+
+/**
+ * Clears trusted peer approvals for a specific roomHash.
+ */
+export async function clearTrustedPeersForRoom(
+  roomHash: string,
+  database: MeshNoteDB = db
+): Promise<void> {
+  if (!roomHash) {
+    return;
+  }
+  await database.transaction('rw', database.meta, async () => {
+    const entry = await database.meta.get('trustedPeers');
+    if (!entry || entry.key !== 'trustedPeers' || !entry.value) {
+      return;
+    }
+    if (!(roomHash in entry.value)) {
+      return;
+    }
+    const next = { ...entry.value };
+    delete next[roomHash];
+    await database.meta.put({ key: 'trustedPeers', value: next });
+  });
+}
+
+/**
+ * Atomically resets this device back to a clean zero-note local workspace,
+ * clearing folders, notes, conflicts, graphCache, pairing, and trustedPeers
+ * while preserving deviceId, deviceName, theme, and customGeminiKey.
+ */
+export async function resetLocalWorkspace(
+  database: MeshNoteDB = db
+): Promise<void> {
+  await database.transaction(
+    'rw',
+    [
+      database.folders,
+      database.notes,
+      database.conflicts,
+      database.graphCache,
+      database.meta,
+    ],
+    async () => {
+      await database.folders.clear();
+      await database.notes.clear();
+      await database.conflicts.clear();
+      await database.graphCache.clear();
+      await database.meta.put({ key: 'pairing', value: null });
+      await database.meta.put({ key: 'trustedPeers', value: {} });
+    }
+  );
+}
+
+/**
  * Retrieves the user-supplied custom Gemini API key, or null if unset.
  */
 export async function getCustomGeminiKey(

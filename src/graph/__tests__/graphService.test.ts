@@ -8,6 +8,11 @@ function createMockVercelResponse() {
   const res = {
     statusCode: 200,
     body: undefined as unknown,
+    headers: {} as Record<string, unknown>,
+    setHeader(name: string, value: unknown) {
+      this.headers[name] = value;
+      return this;
+    },
     status(code: number) {
       this.statusCode = code;
       return this;

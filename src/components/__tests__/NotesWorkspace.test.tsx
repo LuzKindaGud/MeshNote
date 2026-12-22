@@ -51,6 +51,7 @@ function makeSyncState(
     pairing: null,
     peerOnline: false,
     peerName: null,
+    pendingApproval: null,
     conflictCount: 0,
     logs: [],
     lastSyncAt: null,

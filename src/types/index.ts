@@ -90,12 +90,20 @@ export interface PairingMeta {
   roomHash: string;
   pairedAt: number;
   autoSync: boolean;
+  mailboxEnabled?: boolean;
+}
+
+export interface PendingPeerApproval {
+  deviceId: string;
+  deviceName: string;
+  sasCode: string;
 }
 
 export type MetaEntry =
   | { key: 'deviceId'; value: string }
   | { key: 'deviceName'; value: string }
   | { key: 'pairing'; value: PairingMeta | null }
+  | { key: 'trustedPeers'; value: Record<string, string[]> }
   | { key: 'customGeminiKey'; value: string | null }
   | { key: 'theme'; value: 'light' | 'dark' };
 

@@ -7,6 +7,7 @@ import {
   db,
   getCustomGeminiKey,
   getOrInitDeviceInfo,
+  resetLocalWorkspace,
   setCustomGeminiKey,
   setDeviceName,
   type MeshNoteDB,
@@ -23,6 +24,7 @@ const INITIAL_SYNC_STATE: SyncCoordinatorState = {
   pairing: null,
   peerOnline: false,
   peerName: null,
+  pendingApproval: null,
   conflictCount: 0,
   logs: [],
   lastSyncAt: null,
@@ -46,6 +48,9 @@ export function useSync(options: UseSyncOptions) {
   );
   const [syncState, setSyncState] =
     useState<SyncCoordinatorState>(INITIAL_SYNC_STATE);
+  const [pendingHashPairingCode, setPendingHashPairingCode] = useState<
+    string | null
+  >(null);
 
   const coordinatorRef = useRef<SyncCoordinator | null>(null);
   const lastSyncMarkerRef = useRef<string>('');
@@ -75,17 +80,19 @@ export function useSync(options: UseSyncOptions) {
       if (!hashCode || cancelled) {
         return;
       }
+      // Clear URL hash immediately so secret never lingers in address bar/history
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + window.location.search
+      );
       const currentCode = coordinator.getState().pairing?.pairingCode ?? null;
-      if (currentCode !== hashCode) {
-        await coordinator.pairWithCode(hashCode);
+      if (currentCode === hashCode) {
+        return;
       }
       if (!cancelled) {
-        window.history.replaceState(
-          null,
-          '',
-          window.location.pathname + window.location.search
-        );
-        await onWorkspaceUpdated();
+        // Never silently auto-pair: require explicit user confirmation in SyncModal
+        setPendingHashPairingCode(hashCode);
         onHashPairedRef.current?.();
       }
     };
@@ -205,6 +212,43 @@ export function useSync(options: UseSyncOptions) {
     [database, onWorkspaceUpdated]
   );
 
+  const handleConfirmHashPair = useCallback(async () => {
+    const code = pendingHashPairingCode;
+    if (!code) {
+      return;
+    }
+    await coordinatorRef.current?.pairWithCode(code);
+    setPendingHashPairingCode(null);
+    await onWorkspaceUpdated();
+  }, [onWorkspaceUpdated, pendingHashPairingCode]);
+
+  const handleDismissHashPair = useCallback(() => {
+    setPendingHashPairingCode(null);
+  }, []);
+
+  const handleApprovePeer = useCallback(async () => {
+    await coordinatorRef.current?.approvePendingPeer();
+  }, []);
+
+  const handleRejectPeer = useCallback(() => {
+    coordinatorRef.current?.rejectPendingPeer();
+  }, []);
+
+  const handleToggleMailboxEnabled = useCallback(
+    async (enabled: boolean) => {
+      await coordinatorRef.current?.setMailboxEnabled(enabled);
+      await onWorkspaceUpdated();
+    },
+    [onWorkspaceUpdated]
+  );
+
+  const handleResetDevice = useCallback(async () => {
+    await coordinatorRef.current?.unpair();
+    await resetLocalWorkspace(database);
+    setPendingHashPairingCode(null);
+    await onWorkspaceUpdated();
+  }, [database, onWorkspaceUpdated]);
+
   const handleSaveSettings = useCallback(
     async (settings: {
       deviceName: string;
@@ -228,11 +272,18 @@ export function useSync(options: UseSyncOptions) {
     syncState,
     deviceName,
     customGeminiKey,
+    pendingHashPairingCode,
     handleCreatePair,
     handleJoinPair,
     handleUnpair,
     handleSyncNow,
     handleResolveConflict,
+    handleConfirmHashPair,
+    handleDismissHashPair,
+    handleApprovePeer,
+    handleRejectPeer,
+    handleToggleMailboxEnabled,
+    handleResetDevice,
     handleSaveSettings,
     notifyLocalChange,
     refreshConflictCount,

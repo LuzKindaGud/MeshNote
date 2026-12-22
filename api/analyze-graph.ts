@@ -294,9 +294,31 @@ export default async function handler(
   req: VercelRequest,
   res: VercelResponse
 ): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method Not Allowed' });
     return;
+  }
+
+  const originHeader = req.headers?.origin;
+  if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
+    try {
+      const originHost = new URL(originHeader).hostname.toLowerCase();
+      const rawHost = Array.isArray(req.headers.host)
+        ? req.headers.host[0]
+        : req.headers.host;
+      const requestHost = (rawHost ?? '').split(':')[0].toLowerCase();
+      const isLocal =
+        originHost === 'localhost' || originHost === '127.0.0.1';
+      if (!isLocal && requestHost && originHost !== requestHost) {
+        res.status(403).json({ error: 'Forbidden: cross-origin request rejected' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Forbidden: invalid Origin header' });
+      return;
+    }
   }
 
   const body = parseRequestBody(req.body);

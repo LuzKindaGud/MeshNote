@@ -1,14 +1,24 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { deriveAesKey, deriveRoomHash } from '../crypto/e2ee';
+import {
+  derivePairingKeys,
+  type DerivedPairingKeys,
+} from '../crypto/e2ee';
 import { isValidPairingCode, normalizePairingCode } from '../crypto/pairingCode';
 import {
   MeshNoteDB,
+  clearTrustedPeersForRoom,
   db as defaultDb,
   getOrInitDeviceInfo,
   getPairing,
+  isPeerTrustedForRoom,
   setPairing,
+  trustPeerForRoom,
 } from '../db/database';
-import type { PairingMeta, ProtocolLogEntry } from '../types/index';
+import type {
+  PairingMeta,
+  PendingPeerApproval,
+  ProtocolLogEntry,
+} from '../types/index';
 import {
   MailboxClient,
   type MailboxSupabaseLike,
@@ -35,6 +45,7 @@ export interface SyncCoordinatorState {
   pairing: PairingMeta | null;
   peerOnline: boolean;
   peerName: string | null;
+  pendingApproval: PendingPeerApproval | null;
   conflictCount: number;
   logs: ProtocolLogEntry[];
   lastSyncAt: number | null;
@@ -69,12 +80,14 @@ export interface SyncCoordinatorOptions {
     deviceId: string;
     deviceName: string;
     roomHash: string;
+    authToken: string;
     aesKey: CryptoKey;
     log: SyncLogFn;
     isStale?: () => boolean;
   }) => SyncCoordinatorMailboxLike;
   peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   isOnline?: () => boolean;
+  requirePeerApproval?: boolean;
   natFallbackTimeoutMs?: number;
   p2pDebounceMs?: number;
   mailboxDebounceMs?: number;
@@ -106,6 +119,7 @@ export class SyncCoordinator {
     config: RTCConfiguration
   ) => RTCPeerConnection;
   private readonly isOnlineFn: () => boolean;
+  private readonly requirePeerApproval: boolean;
   private readonly natFallbackTimeoutMs: number;
   private readonly p2pDebounceMs: number;
   private readonly mailboxDebounceMs: number;
@@ -116,6 +130,7 @@ export class SyncCoordinator {
     pairing: null,
     peerOnline: false,
     peerName: null,
+    pendingApproval: null,
     conflictCount: 0,
     logs: [],
     lastSyncAt: null,
@@ -127,7 +142,8 @@ export class SyncCoordinator {
   private deviceName = '';
   private webrtcManager: WebRTCManager | null = null;
   private mailboxClient: SyncCoordinatorMailboxLike | null = null;
-  private cachedAesKey: { pairingCode: string; key: CryptoKey } | null = null;
+  private cachedPairingKeys: (DerivedPairingKeys & { pairingCode: string }) | null =
+    null;
   private channelState: WebRTCChannelState = 'idle';
   private mailboxFallbackActive = false;
 
@@ -155,6 +171,7 @@ export class SyncCoordinator {
         typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
           ? navigator.onLine
           : true);
+    this.requirePeerApproval = options.requirePeerApproval ?? true;
     this.natFallbackTimeoutMs =
       options.natFallbackTimeoutMs ?? DEFAULT_NAT_FALLBACK_TIMEOUT_MS;
     this.p2pDebounceMs = options.p2pDebounceMs ?? DEFAULT_P2P_DEBOUNCE_MS;
@@ -216,6 +233,21 @@ export class SyncCoordinator {
     this.emitState();
   };
 
+  private isMailboxEnabled(pairing: PairingMeta | null = this.state.pairing): boolean {
+    return pairing?.mailboxEnabled === true;
+  }
+
+  private async getPairingKeys(
+    pairingCode: string
+  ): Promise<DerivedPairingKeys> {
+    if (this.cachedPairingKeys?.pairingCode === pairingCode) {
+      return this.cachedPairingKeys;
+    }
+    const keys = await derivePairingKeys(pairingCode);
+    this.cachedPairingKeys = { pairingCode, ...keys };
+    return keys;
+  }
+
   private computeMode(pairing: PairingMeta | null = this.state.pairing): ConnectionMode {
     if (!pairing || !this.supabase) {
       return 'local';
@@ -226,7 +258,7 @@ export class SyncCoordinator {
     if (this.channelState === 'open') {
       return 'p2p';
     }
-    if (this.mailboxFallbackActive) {
+    if (this.mailboxFallbackActive && this.isMailboxEnabled(pairing)) {
       return 'mailbox';
     }
     return 'waiting';
@@ -274,7 +306,8 @@ export class SyncCoordinator {
               if (
                 this.started &&
                 currentRunId === this.runId &&
-                !this.state.peerOnline
+                !this.state.peerOnline &&
+                this.isMailboxEnabled()
               ) {
                 this.scheduleMailboxDebounce();
               }
@@ -282,9 +315,13 @@ export class SyncCoordinator {
           );
         }
       } else {
-        void this.pullFromMailbox();
+        if (this.isMailboxEnabled()) {
+          void this.pullFromMailbox();
+        }
         if (!this.state.peerOnline) {
-          this.scheduleMailboxDebounce();
+          if (this.isMailboxEnabled()) {
+            this.scheduleMailboxDebounce();
+          }
         } else if (
           this.channelState !== 'open' &&
           this.natFallbackTimer === null
@@ -339,6 +376,16 @@ export class SyncCoordinator {
         return;
       }
 
+      if (!this.isMailboxEnabled()) {
+        this.appendLog(
+          'info',
+          'P2P-ONLY',
+          '[P2P-ONLY] Chưa thiết lập được WebRTC trực tiếp — dữ liệu giữ cục bộ hoàn toàn (Hộp thư E2EE đám mây đang tắt).'
+        );
+        this.updateState({ mode: this.computeMode() });
+        return;
+      }
+
       this.mailboxFallbackActive = true;
       this.appendLog(
         'warn',
@@ -351,6 +398,9 @@ export class SyncCoordinator {
   }
 
   private scheduleMailboxDebounce(): void {
+    if (!this.isMailboxEnabled()) {
+      return;
+    }
     this.clearDebounceTimer();
     const expectedRunId = this.runId;
     this.debounceTimer = setTimeout(() => {
@@ -365,7 +415,7 @@ export class SyncCoordinator {
   private async pullFromMailbox(options?: {
     throwOnError?: boolean;
   }): Promise<void> {
-    if (!this.mailboxClient || !this.isOnlineFn()) {
+    if (!this.isMailboxEnabled() || !this.mailboxClient || !this.isOnlineFn()) {
       return;
     }
     const expectedRunId = this.runId;
@@ -408,7 +458,7 @@ export class SyncCoordinator {
   private async pushToMailboxAndNotify(options?: {
     throwOnError?: boolean;
   }): Promise<void> {
-    if (!this.mailboxClient || !this.isOnlineFn()) {
+    if (!this.isMailboxEnabled() || !this.mailboxClient || !this.isOnlineFn()) {
       return;
     }
     const expectedRunId = this.runId;
@@ -465,25 +515,28 @@ export class SyncCoordinator {
         return;
       }
 
-      const aesKey =
-        this.cachedAesKey?.pairingCode === pairing.pairingCode
-          ? this.cachedAesKey.key
-          : await deriveAesKey(pairing.pairingCode);
+      const keys = await this.getPairingKeys(pairing.pairingCode);
       if (!this.started || expectedRunId !== this.runId) {
         return;
       }
-      this.cachedAesKey = { pairingCode: pairing.pairingCode, key: aesKey };
+      const { aesKey, mailboxAuthToken } = keys;
+      const mailboxEnabled = this.isMailboxEnabled(pairing);
 
-      this.mailboxClient = this.mailboxFactory({
-        supabase: this.supabase,
-        db: this.db,
-        deviceId: this.deviceId,
-        deviceName: this.deviceName,
-        roomHash: pairing.roomHash,
-        aesKey,
-        log: this.appendLog,
-        isStale: () => !this.started || expectedRunId !== this.runId,
-      });
+      if (mailboxEnabled) {
+        this.mailboxClient = this.mailboxFactory({
+          supabase: this.supabase,
+          db: this.db,
+          deviceId: this.deviceId,
+          deviceName: this.deviceName,
+          roomHash: pairing.roomHash,
+          authToken: mailboxAuthToken,
+          aesKey,
+          log: this.appendLog,
+          isStale: () => !this.started || expectedRunId !== this.runId,
+        });
+      } else {
+        this.mailboxClient = null;
+      }
 
       if (!this.isOnlineFn()) {
         this.syncMode();
@@ -509,7 +562,7 @@ export class SyncCoordinator {
       this.appendLog(
         'info',
         'E2EE-SIGNALING',
-        'Đã kích hoạt mã hóa đầu cuối AES-256-GCM cho tín hiệu WebRTC (SDP Offer/Answer & ICE Candidate).'
+        'Đã kích hoạt mã hóa đầu cuối AES-256-GCM cho toàn bộ tín hiệu WebRTC (SDP/ICE/Notify).'
       );
 
       const manager = new WebRTCManager({
@@ -517,6 +570,30 @@ export class SyncCoordinator {
         deviceId: this.deviceId,
         deviceName: this.deviceName,
         transport,
+        roomHash: pairing.roomHash,
+        requirePeerApproval: this.requirePeerApproval,
+        isPeerTrusted: (peerDeviceId) =>
+          isPeerTrustedForRoom(pairing.roomHash, peerDeviceId, this.db),
+        onPeerIdentity: ({ deviceId: peerId, deviceName: peerName }) => {
+          if (!this.started || expectedRunId !== this.runId) {
+            return;
+          }
+          if (peerId) {
+            this.updateState({ peerName });
+          }
+        },
+        onPeerApprovalRequired: (req) => {
+          if (!this.started || expectedRunId !== this.runId) {
+            return;
+          }
+          this.updateState({ pendingApproval: req });
+        },
+        onPeerRejected: () => {
+          if (!this.started || expectedRunId !== this.runId) {
+            return;
+          }
+          this.updateState({ pendingApproval: null });
+        },
         peerConnectionFactory: this.peerConnectionFactory,
         log: this.appendLog,
         onPeerPresenceChange: (peerOnline, peer) => {
@@ -526,6 +603,7 @@ export class SyncCoordinator {
           this.updateState({
             peerOnline,
             peerName: peer?.deviceName ?? null,
+            pendingApproval: peerOnline ? this.state.pendingApproval : null,
           });
           if (peerOnline) {
             this.clearDebounceTimer();
@@ -551,13 +629,18 @@ export class SyncCoordinator {
           if (nextChannelState === 'open') {
             this.clearNatFallbackTimer();
             this.mailboxFallbackActive = false;
-          } else if (
-            nextChannelState === 'closed' &&
-            this.state.peerOnline &&
-            !this.mailboxFallbackActive &&
-            this.natFallbackTimer === null
-          ) {
-            this.startNatFallbackTimer(expectedRunId);
+          } else if (nextChannelState === 'closed' || nextChannelState === 'idle') {
+            if (this.state.pendingApproval !== null) {
+              this.updateState({ pendingApproval: null });
+            }
+            if (
+              nextChannelState === 'closed' &&
+              this.state.peerOnline &&
+              !this.mailboxFallbackActive &&
+              this.natFallbackTimer === null
+            ) {
+              this.startNatFallbackTimer(expectedRunId);
+            }
           }
           this.syncMode();
         },
@@ -589,7 +672,7 @@ export class SyncCoordinator {
           });
         },
         onMailboxNotify: () => {
-          if (!this.started || expectedRunId !== this.runId) {
+          if (!this.started || expectedRunId !== this.runId || !mailboxEnabled) {
             return;
           }
           void this.pullFromMailbox();
@@ -599,7 +682,9 @@ export class SyncCoordinator {
       this.webrtcManager = manager;
       this.syncMode();
 
-      await this.pullFromMailbox();
+      if (mailboxEnabled) {
+        await this.pullFromMailbox();
+      }
       if (!this.started || expectedRunId !== this.runId) {
         if (this.webrtcManager === manager) {
           this.webrtcManager = null;
@@ -624,6 +709,7 @@ export class SyncCoordinator {
           this.updateState({
             peerOnline: false,
             peerName: null,
+            pendingApproval: null,
             mode: this.computeMode(),
           });
         }
@@ -632,7 +718,9 @@ export class SyncCoordinator {
         this.appendLog(
           'warn',
           'SIGNALING',
-          `Không thể kết nối Signaling Realtime, dùng Hộp thư E2EE dự phòng: ${msg}`
+          mailboxEnabled
+            ? `Không thể kết nối Signaling Realtime, dùng Hộp thư E2EE dự phòng: ${msg}`
+            : `Không thể kết nối Signaling Realtime (P2P-Only — dữ liệu giữ cục bộ): ${msg}`
         );
         return;
       }
@@ -719,6 +807,7 @@ export class SyncCoordinator {
       this.updateState({
         peerOnline: false,
         peerName: null,
+        pendingApproval: null,
         isSyncing: false,
         mode: this.computeMode(this.state.pairing),
       });
@@ -738,27 +827,33 @@ export class SyncCoordinator {
    */
   async destroy(): Promise<void> {
     await this.stop();
-    this.cachedAesKey = null;
+    this.cachedPairingKeys = null;
     this.listeners.clear();
   }
 
   /**
-   * Pairs this device with a 10-character pairing code, promotes local-only
-   * records to pending, and connects WebRTC signaling + E2EE mailbox.
+   * Pairs this device with a 10-character pairing code, defaults to P2P-Only
+   * (zero cloud mailbox writes unless explicitly opted in), promotes local-only
+   * records to pending, and connects encrypted WebRTC signaling.
    */
-  async pairWithCode(code: string): Promise<PairingMeta> {
+  async pairWithCode(
+    code: string,
+    options?: { mailboxEnabled?: boolean }
+  ): Promise<PairingMeta> {
     if (!isValidPairingCode(code)) {
       throw new Error('Mã ghép nối không hợp lệ (cần đúng 10 ký tự hợp lệ).');
     }
 
     const normalized = normalizePairingCode(code);
     const formatted = formatPairingCode(normalized);
-    const roomHash = await deriveRoomHash(formatted);
+    const keys = await this.getPairingKeys(formatted);
+    const roomHash = keys.roomHash;
     const pairing: PairingMeta = {
       pairingCode: formatted,
       roomHash,
       pairedAt: Date.now(),
       autoSync: true,
+      mailboxEnabled: options?.mailboxEnabled ?? false,
     };
 
     if (!this.deviceId) {
@@ -824,6 +919,7 @@ export class SyncCoordinator {
       conflictCount,
       peerOnline: false,
       peerName: null,
+      pendingApproval: null,
       mode: this.computeMode(pairing),
     });
 
@@ -835,16 +931,86 @@ export class SyncCoordinator {
   }
 
   /**
+   * Enables or disables opt-in E2EE cloud mailbox fallback (Supabase RPC) for the active room.
+   */
+  async setMailboxEnabled(enabled: boolean): Promise<void> {
+    const current = this.state.pairing ?? (await getPairing(this.db));
+    if (!current) {
+      return;
+    }
+    if (Boolean(current.mailboxEnabled) === enabled) {
+      return;
+    }
+    const updated: PairingMeta = {
+      ...current,
+      mailboxEnabled: enabled,
+    };
+    const expectedRunId = ++this.runId;
+    await this.teardownSession();
+    if (expectedRunId !== this.runId) {
+      return;
+    }
+    await setPairing(updated, this.db);
+    this.appendLog(
+      'info',
+      'MAILBOX',
+      enabled
+        ? 'Đã bật Hộp thư E2EE ngoại tuyến (Supabase RPC có xác thực).'
+        : 'Đã tắt Hộp thư E2EE đám mây — chuyển về chế độ P2P trực tiếp.'
+    );
+    this.updateState({
+      pairing: updated,
+      pendingApproval: null,
+      mode: this.computeMode(updated),
+    });
+    if (this.started && this.supabase && expectedRunId === this.runId) {
+      await this.activatePairingSession(updated, expectedRunId);
+    }
+  }
+
+  /**
+   * Approves the pending remote peer, records it as trusted for this room,
+   * and authorizes WebRTC sync if both sides approved.
+   */
+  async approvePendingPeer(): Promise<void> {
+    const pending = this.state.pendingApproval;
+    const pairing = this.state.pairing;
+    if (!pending || !pairing) {
+      return;
+    }
+    await trustPeerForRoom(pairing.roomHash, pending.deviceId, this.db);
+    this.webrtcManager?.approvePendingPeer(pending.deviceId);
+    this.updateState({ pendingApproval: null });
+  }
+
+  /**
+   * Rejects the pending remote peer and closes the unapproved DataChannel.
+   */
+  rejectPendingPeer(): void {
+    const pending = this.state.pendingApproval;
+    if (!pending) {
+      return;
+    }
+    this.webrtcManager?.rejectPendingPeer(pending.deviceId);
+    this.updateState({ pendingApproval: null });
+  }
+
+  /**
    * Disconnects from the current pairing room and restores local-only mode.
    */
   async unpair(): Promise<void> {
     const unpairRunId = ++this.runId;
-    this.cachedAesKey = null;
+    const previousRoomHash =
+      this.state.pairing?.roomHash ?? (await getPairing(this.db))?.roomHash ?? '';
+    this.cachedPairingKeys = null;
     await this.teardownSession();
     if (unpairRunId !== this.runId) {
       return;
     }
     await setPairing(null, this.db);
+    if (previousRoomHash) {
+      await clearTrustedPeersForRoom(previousRoomHash, this.db);
+    }
     if (unpairRunId !== this.runId) {
       return;
     }
@@ -873,6 +1039,7 @@ export class SyncCoordinator {
       pairing: null,
       peerOnline: false,
       peerName: null,
+      pendingApproval: null,
       isSyncing: false,
       mode: 'local',
     });
@@ -931,7 +1098,9 @@ export class SyncCoordinator {
     }
 
     if (!this.state.peerOnline || this.mailboxFallbackActive) {
-      this.scheduleMailboxDebounce();
+      if (this.isMailboxEnabled()) {
+        this.scheduleMailboxDebounce();
+      }
       return;
     }
 
@@ -967,10 +1136,18 @@ export class SyncCoordinator {
     try {
       if (this.channelState === 'open' && this.webrtcManager) {
         await this.webrtcManager.sendManifest();
-        await this.pullFromMailbox({ throwOnError: true });
-      } else {
+        if (this.isMailboxEnabled()) {
+          await this.pullFromMailbox({ throwOnError: true });
+        }
+      } else if (this.isMailboxEnabled()) {
         await this.pullFromMailbox({ throwOnError: true });
         await this.pushToMailboxAndNotify({ throwOnError: true });
+      } else {
+        this.appendLog(
+          'info',
+          'P2P-ONLY',
+          'Chế độ P2P trực tiếp đang bật — cần thiết bị kia online để đồng bộ (không tải dữ liệu lên máy chủ).'
+        );
       }
       if (expectedRunId !== this.runId) {
         return;

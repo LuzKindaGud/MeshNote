@@ -62,15 +62,29 @@ describe('App integration', () => {
     });
   });
 
-  it('auto-joins pairing code from URL hash and clears hash via replaceState', async () => {
+  it('prompts confirmation for pairing code from URL hash and clears hash immediately without auto-pairing', async () => {
+    const user = userEvent.setup();
     window.history.replaceState(null, '', '/#pair=A3K9M-2P7QX');
 
     render(<App />);
 
     await waitFor(async () => {
-      const pairing = await getPairing(db);
-      expect(pairing?.pairingCode).toBe('A3K9M-2P7QX');
       expect(window.location.hash).toBe('');
+      expect(
+        screen.getByText(/Xác nhận ghép nối từ liên kết QR\/URL/i)
+      ).toBeInTheDocument();
+      const pairingBeforeConfirm = await getPairing(db);
+      expect(pairingBeforeConfirm).toBeNull();
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /Xác nhận ghép nối/i })
+    );
+
+    await waitFor(async () => {
+      const pairingAfterConfirm = await getPairing(db);
+      expect(pairingAfterConfirm?.pairingCode).toBe('A3K9M-2P7QX');
+      expect(pairingAfterConfirm?.mailboxEnabled).toBe(false);
     });
   });
 

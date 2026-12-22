@@ -54,6 +54,12 @@ export interface SyncModalProps {
     conflictId: string,
     resolution: ConflictResolution
   ) => void | Promise<unknown>;
+  pendingHashPairingCode?: string | null;
+  onConfirmHashPair?: () => void | Promise<unknown>;
+  onDismissHashPair?: () => void;
+  onApprovePeer?: () => void | Promise<unknown>;
+  onRejectPeer?: () => void;
+  onToggleMailboxEnabled?: (enabled: boolean) => void | Promise<unknown>;
   initialTab?: SyncModalTab;
 }
 
@@ -173,6 +179,12 @@ export function SyncModal({
   onUnpair,
   onSyncNow,
   onResolveConflict,
+  pendingHashPairingCode = null,
+  onConfirmHashPair,
+  onDismissHashPair,
+  onApprovePeer,
+  onRejectPeer,
+  onToggleMailboxEnabled,
   initialTab = 'pair',
 }: SyncModalProps) {
   const [activeTab, setActiveTab] = useState<SyncModalTab>(initialTab);
@@ -472,6 +484,115 @@ export function SyncModal({
 
           {activeTab === 'pair' && (
             <div key="pair" className="animate-view-in space-y-4">
+              {pendingHashPairingCode && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-xl border border-[var(--status-conflict-border)] bg-[var(--status-conflict-bg)] p-4 text-[var(--status-conflict-fg)]"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle
+                      className="mt-0.5 h-5 w-5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1 text-xs leading-5">
+                      <h3 className="text-sm font-semibold">
+                        Xác nhận ghép nối từ liên kết QR/URL
+                      </h3>
+                      <p>
+                        Bạn vừa mở một liên kết ghép nối với mã phòng{' '}
+                        <code className="rounded border border-[var(--status-conflict-border)] bg-[var(--bg-primary)] px-1.5 py-0.5 font-mono font-bold tracking-[0.1em] text-[var(--text-normal)]">
+                          {pendingHashPairingCode}
+                        </code>
+                        . Chỉ xác nhận nếu đây là thiết bị của bạn — sau khi kết
+                        nối, cả hai máy vẫn cần đối chiếu mã SAS và bấm chấp
+                        nhận trước khi đồng bộ ghi chú.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        if (!onConfirmHashPair) return;
+                        setIsBusy(true);
+                        setErrorMessage(null);
+                        void Promise.resolve(onConfirmHashPair())
+                          .catch((err) => {
+                            setErrorMessage(
+                              err instanceof Error
+                                ? err.message
+                                : 'Không thể xác nhận ghép nối.'
+                            );
+                          })
+                          .finally(() => setIsBusy(false));
+                      }}
+                      className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                    >
+                      Xác nhận ghép nối
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onDismissHashPair?.()}
+                      className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-4 py-2 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                    >
+                      Từ chối
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {syncState.pendingApproval && (
+                <div
+                  role="alert"
+                  className="space-y-3 rounded-xl border border-[var(--status-mailbox-border)] bg-[var(--status-mailbox-bg)] p-4 text-[var(--status-mailbox-fg)]"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck
+                      className="mt-0.5 h-5 w-5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-1 text-xs leading-5">
+                      <h3 className="text-sm font-semibold">
+                        Chấp thuận thiết bị mới trước khi đồng bộ
+                      </h3>
+                      <p>
+                        Thiết bị{' '}
+                        <strong className="font-semibold">
+                          {syncState.pendingApproval.deviceName}
+                        </strong>{' '}
+                        đang chờ bạn phê duyệt. Đối chiếu mã SAS giống nhau trên
+                        cả hai màn hình:{' '}
+                        <code className="rounded border border-[var(--status-mailbox-border)] bg-[var(--bg-primary)] px-2 py-0.5 font-mono text-sm font-bold tracking-[0.12em] tabular-nums text-[var(--text-normal)]">
+                          {syncState.pendingApproval.sasCode}
+                        </code>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        void onApprovePeer?.();
+                      }}
+                      className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                    >
+                      Chấp nhận đồng bộ
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onRejectPeer?.()}
+                      className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-4 py-2 text-xs font-semibold text-[var(--status-danger-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                    >
+                      Từ chối
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {!syncState.pairing ? (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <div className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
@@ -655,7 +776,9 @@ export function SyncModal({
                           </span>{' '}
                           {syncState.peerOnline
                             ? `Đang trực tuyến (${syncState.peerName ?? 'Thiết bị kia'})`
-                            : 'Chưa thấy trực tuyến (tự dùng Hộp thư E2EE khi ngoại tuyến hoặc NAT chặn sau 8 giây)'}
+                            : syncState.pairing.mailboxEnabled
+                              ? 'Chưa thấy trực tuyến (sẽ dùng Hộp thư E2EE khi ngoại tuyến hoặc NAT chặn sau 8 giây)'
+                              : 'Chưa thấy trực tuyến (chế độ P2P trực tiếp — không gửi dữ liệu lên máy chủ)'}
                         </p>
                         {syncState.lastSyncAt && (
                           <p className="tabular-nums">
@@ -666,6 +789,37 @@ export function SyncModal({
                           </p>
                         )}
                       </div>
+
+                      <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 py-2.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={syncState.pairing.mailboxEnabled === true}
+                          onChange={(event) => {
+                            const next = event.target.checked;
+                            setErrorMessage(null);
+                            void Promise.resolve(
+                              onToggleMailboxEnabled?.(next)
+                            ).catch((err) => {
+                              setErrorMessage(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Không thể cập nhật chế độ Hộp thư E2EE.'
+                              );
+                            });
+                          }}
+                          className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[var(--accent-solid)]"
+                        />
+                        <span className="leading-5 text-[var(--text-muted)]">
+                          <span className="block font-semibold text-[var(--text-normal)]">
+                            {syncState.pairing.mailboxEnabled
+                              ? 'Bật Hộp thư E2EE ngoại tuyến (Supabase RPC có xác thực)'
+                              : 'Chế độ P2P trực tiếp (không lưu dữ liệu trên máy chủ)'}
+                          </span>
+                          Mặc định tắt để giữ 0 dữ liệu trên đám mây. Chỉ bật khi
+                          muốn đồng bộ bất đồng bộ lúc hai thiết bị không cùng
+                          online.
+                        </span>
+                      </label>
 
                       {syncState.mode === 'local' && (
                         <p className="rounded-lg border border-[var(--status-conflict-border)] bg-[var(--status-conflict-bg)] px-3 py-2 text-xs text-[var(--status-conflict-fg)]">

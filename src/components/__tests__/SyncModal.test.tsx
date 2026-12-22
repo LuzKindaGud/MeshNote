@@ -13,6 +13,7 @@ function makeSyncState(
     pairing: null,
     peerOnline: false,
     peerName: null,
+    pendingApproval: null,
     conflictCount: 0,
     logs: [],
     lastSyncAt: null,
@@ -416,5 +417,67 @@ describe('SyncModal', () => {
     expect(
       screen.getByRole('button', { name: /So sánh khác biệt \(Diff\)/i })
     ).toBeDisabled();
+  });
+
+  it('renders hash confirmation, peer approval SAS banner, and cloud mailbox opt-in toggle', async () => {
+    const user = userEvent.setup();
+    const onConfirmHashPair = vi.fn().mockResolvedValue(undefined);
+    const onDismissHashPair = vi.fn();
+    const onApprovePeer = vi.fn().mockResolvedValue(undefined);
+    const onRejectPeer = vi.fn();
+    const onToggleMailboxEnabled = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <SyncModal
+        isOpen={true}
+        onClose={vi.fn()}
+        syncState={makeSyncState({
+          mode: 'waiting',
+          peerOnline: true,
+          peerName: 'Phone-X',
+          pendingApproval: {
+            deviceId: 'dev-phone',
+            deviceName: 'Phone-X',
+            sasCode: 'A3K-9M2',
+          },
+          pairing: {
+            pairingCode: 'A3K9M-2P7QX',
+            roomHash: 'a'.repeat(64),
+            pairedAt: 1_700_000_000_000,
+            autoSync: true,
+            mailboxEnabled: false,
+          },
+        })}
+        conflicts={[]}
+        pendingHashPairingCode="B4L8N-3Q6RW"
+        onConfirmHashPair={onConfirmHashPair}
+        onDismissHashPair={onDismissHashPair}
+        onApprovePeer={onApprovePeer}
+        onRejectPeer={onRejectPeer}
+        onToggleMailboxEnabled={onToggleMailboxEnabled}
+        onCreatePair={vi.fn()}
+        onJoinPair={vi.fn()}
+        onUnpair={vi.fn()}
+        onSyncNow={vi.fn()}
+        onResolveConflict={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('B4L8N-3Q6RW')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /Xác nhận ghép nối/i })
+    );
+    expect(onConfirmHashPair).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByText('A3K-9M2')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: /Chấp nhận đồng bộ/i })
+    );
+    expect(onApprovePeer).toHaveBeenCalledTimes(1);
+
+    const checkbox = screen.getByRole('checkbox');
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    expect(onToggleMailboxEnabled).toHaveBeenCalledWith(true);
   });
 });

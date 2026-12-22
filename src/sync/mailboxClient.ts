@@ -26,8 +26,10 @@ export type SyncLogFn = (
 ) => void;
 
 export interface MailboxSupabaseLike {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  from(table: string): any;
+  rpc(
+    fn: string,
+    params?: Record<string, unknown>
+  ): PromiseLike<{ data: unknown; error: { message: string } | null }>;
 }
 
 export interface MailboxPayload {
@@ -44,6 +46,7 @@ export interface MailboxClientDeps {
   deviceId: string;
   deviceName: string;
   roomHash: string;
+  authToken: string;
   aesKey: CryptoKey;
   log: SyncLogFn;
   isStale?: () => boolean;
@@ -134,6 +137,7 @@ export class MailboxClient {
   private readonly deviceId: string;
   private readonly deviceName: string;
   private readonly roomHash: string;
+  private readonly authToken: string;
   private readonly aesKey: CryptoKey;
   private readonly log: SyncLogFn;
   private readonly isStale: () => boolean;
@@ -147,6 +151,7 @@ export class MailboxClient {
     this.deviceId = deps.deviceId;
     this.deviceName = deps.deviceName;
     this.roomHash = deps.roomHash;
+    this.authToken = deps.authToken;
     this.aesKey = deps.aesKey;
     this.log = deps.log;
     this.isStale = deps.isStale ?? (() => false);
@@ -301,11 +306,12 @@ export class MailboxClient {
         break;
       }
 
-      const { error } = await this.supabase.from('sync_mailbox').insert({
-        room_hash: this.roomHash,
-        sender_id: this.deviceId,
-        iv: envelope.iv,
-        ciphertext: envelope.ciphertext,
+      const { error } = await this.supabase.rpc('mailbox_push', {
+        p_room_hash: this.roomHash,
+        p_auth_token: this.authToken,
+        p_sender_id: this.deviceId,
+        p_iv: envelope.iv,
+        p_ciphertext: envelope.ciphertext,
       });
 
       if (error) {
@@ -396,12 +402,11 @@ export class MailboxClient {
       };
     }
 
-    const { data, error } = await this.supabase
-      .from('sync_mailbox')
-      .select('*')
-      .eq('room_hash', this.roomHash)
-      .neq('sender_id', this.deviceId)
-      .order('created_at', { ascending: true });
+    const { data, error } = await this.supabase.rpc('mailbox_pull', {
+      p_room_hash: this.roomHash,
+      p_auth_token: this.authToken,
+      p_receiver_id: this.deviceId,
+    });
 
     if (error) {
       this.log(
@@ -511,10 +516,14 @@ export class MailboxClient {
     }
 
     if (processedRowIds.length > 0) {
-      const { error: deleteError } = await this.supabase
-        .from('sync_mailbox')
-        .delete()
-        .in('id', processedRowIds);
+      const { error: deleteError } = await this.supabase.rpc(
+        'mailbox_ack_delete',
+        {
+          p_room_hash: this.roomHash,
+          p_auth_token: this.authToken,
+          p_row_ids: processedRowIds,
+        }
+      );
 
       if (deleteError) {
         this.log(

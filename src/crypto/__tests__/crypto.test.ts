@@ -9,8 +9,11 @@ import {
 } from '../pairingCode';
 import {
   computeNoteContentHash,
+  computePeerSasCode,
   decryptJson,
   deriveAesKey,
+  deriveMailboxAuthToken,
+  derivePairingKeys,
   deriveRoomHash,
   encryptJson,
 } from '../e2ee';
@@ -134,5 +137,44 @@ describe('pairingCode and e2ee crypto', () => {
     expect(h1).toBe(h2);
     expect(h1).not.toBe(hDeleted);
     expect(h1).not.toBe(hEdited);
+  });
+
+  it('derives_domain_separated_pairing_keys_and_matches_helpers', async () => {
+    const keys = await derivePairingKeys('ABCDE-23456');
+    const roomHash = await deriveRoomHash('ABCDE-23456');
+    const authToken = await deriveMailboxAuthToken('ABCDE-23456');
+    const aesKey = await deriveAesKey('ABCDE-23456');
+
+    expect(keys.roomHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(keys.mailboxAuthToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(keys.roomHash).not.toBe(keys.mailboxAuthToken);
+    expect(keys.roomHash).toBe(roomHash);
+    expect(keys.mailboxAuthToken).toBe(authToken);
+
+    const env = await encryptJson(keys.aesKey, { ok: true });
+    expect(await decryptJson(aesKey, env)).toEqual({ ok: true });
+  });
+
+  it('computes_symmetric_6_char_sas_code', async () => {
+    const roomA = await deriveRoomHash('ABCDE-23456');
+    const roomB = await deriveRoomHash('FGHJK-78923');
+
+    const sasAB = await computePeerSasCode(roomA, 'device-alpha', 'device-beta');
+    const sasBA = await computePeerSasCode(roomA, 'device-beta', 'device-alpha');
+    const sasOtherRoom = await computePeerSasCode(
+      roomB,
+      'device-alpha',
+      'device-beta'
+    );
+    const sasOtherDevice = await computePeerSasCode(
+      roomA,
+      'device-alpha',
+      'device-gamma'
+    );
+
+    expect(sasAB).toMatch(/^[2-9A-HJ-NP-Z]{3}-[2-9A-HJ-NP-Z]{3}$/);
+    expect(sasAB).toBe(sasBA);
+    expect(sasAB).not.toBe(sasOtherRoom);
+    expect(sasAB).not.toBe(sasOtherDevice);
   });
 });

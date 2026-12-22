@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   decryptJson,
   deriveAesKey,
+  deriveMailboxAuthToken,
   deriveRoomHash,
   encryptJson,
 } from '../../crypto/e2ee';
@@ -24,6 +25,7 @@ import type { ProtocolLogEntry } from '../../types/index';
 interface StoredMailboxRow {
   id: string;
   room_hash: string;
+  auth_token?: string;
   sender_id: string;
   iv: string;
   ciphertext: string;
@@ -36,90 +38,70 @@ function createMockMailboxSupabase(initialRows: StoredMailboxRow[] = []) {
   const deleteCalls: Array<{ column: string; values: string[] }> = [];
   const selectQueries: Array<{
     roomHash?: string;
+    authToken?: string;
     excludedSenderId?: string;
-    orderColumn?: string;
-    ascending?: boolean;
   }> = [];
 
   const supabase: MailboxSupabaseLike = {
-    from(table: string) {
-      expect(table).toBe('sync_mailbox');
-      return {
-        insert: vi.fn(async (payload: Record<string, unknown> | Array<Record<string, unknown>>) => {
-          const items = Array.isArray(payload) ? payload : [payload];
-          for (const item of items) {
-            insertCalls.push(item);
-            rows.push({
-              id: `row-${rows.length + 1}`,
-              room_hash: String(item.room_hash),
-              sender_id: String(item.sender_id),
-              iv: String(item.iv),
-              ciphertext: String(item.ciphertext),
-              created_at: new Date(1700000000000 + rows.length * 1000).toISOString(),
-            });
+    async rpc(fn: string, params: Record<string, unknown> = {}) {
+      if (fn === 'mailbox_push') {
+        insertCalls.push(params);
+        const id = `row-${rows.length + 1}`;
+        rows.push({
+          id,
+          room_hash: String(params.p_room_hash),
+          auth_token: String(params.p_auth_token ?? ''),
+          sender_id: String(params.p_sender_id),
+          iv: String(params.p_iv),
+          ciphertext: String(params.p_ciphertext),
+          created_at: new Date(1700000000000 + rows.length * 1000).toISOString(),
+        });
+        return { data: id, error: null };
+      }
+
+      if (fn === 'mailbox_pull') {
+        const roomHash = String(params.p_room_hash);
+        const authToken = String(params.p_auth_token ?? '');
+        const receiverId = String(params.p_receiver_id);
+        selectQueries.push({
+          roomHash,
+          authToken,
+          excludedSenderId: receiverId,
+        });
+        const matched = rows
+          .filter(
+            (r) =>
+              r.room_hash === roomHash &&
+              r.auth_token === authToken &&
+              r.sender_id !== receiverId
+          )
+          .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        return { data: matched, error: null };
+      }
+
+      if (fn === 'mailbox_ack_delete') {
+        const roomHash = String(params.p_room_hash);
+        const authToken = String(params.p_auth_token ?? '');
+        const ids = Array.isArray(params.p_row_ids)
+          ? (params.p_row_ids as string[])
+          : [];
+        deleteCalls.push({ column: 'id', values: [...ids] });
+        const idSet = new Set(ids);
+        let deleted = 0;
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (
+            idSet.has(rows[i].id) &&
+            rows[i].room_hash === roomHash &&
+            rows[i].auth_token === authToken
+          ) {
+            rows.splice(i, 1);
+            deleted += 1;
           }
-          return { data: null, error: null };
-        }),
-        select: vi.fn((_columns?: string) => {
-          const queryState: {
-            roomHash?: string;
-            excludedSenderId?: string;
-            orderColumn?: string;
-            ascending?: boolean;
-          } = {};
+        }
+        return { data: deleted, error: null };
+      }
 
-          const builder = {
-            eq(col: string, val: string) {
-              if (col === 'room_hash') {
-                queryState.roomHash = val;
-              }
-              return builder;
-            },
-            neq(col: string, val: string) {
-              if (col === 'sender_id') {
-                queryState.excludedSenderId = val;
-              }
-              return builder;
-            },
-            order(col: string, opts?: { ascending?: boolean }) {
-              queryState.orderColumn = col;
-              queryState.ascending = opts?.ascending ?? true;
-              selectQueries.push(queryState);
-
-              const matched = rows
-                .filter(
-                  (r) =>
-                    r.room_hash === queryState.roomHash &&
-                    r.sender_id !== queryState.excludedSenderId
-                )
-                .sort((a, b) =>
-                  queryState.ascending
-                    ? a.created_at.localeCompare(b.created_at)
-                    : b.created_at.localeCompare(a.created_at)
-                );
-
-              return Promise.resolve({ data: matched, error: null });
-            },
-          };
-          return builder;
-        }),
-        delete: vi.fn(() => {
-          return {
-            in: vi.fn(async (col: string, ids: string[]) => {
-              deleteCalls.push({ column: col, values: [...ids] });
-              if (col === 'id') {
-                const idSet = new Set(ids);
-                for (let i = rows.length - 1; i >= 0; i--) {
-                  if (idSet.has(rows[i].id)) {
-                    rows.splice(i, 1);
-                  }
-                }
-              }
-              return { data: null, error: null };
-            }),
-          };
-        }),
-      };
+      return { data: null, error: { message: `Unknown RPC: ${fn}` } };
     },
   };
 
@@ -154,6 +136,7 @@ describe('MailboxClient', () => {
     const db = createTestDb();
     const pairingCode = '23456-789AB';
     const roomHash = await deriveRoomHash(pairingCode);
+    const authToken = await deriveMailboxAuthToken(pairingCode);
     const aesKey = await deriveAesKey(pairingCode);
 
     await setPairing(
@@ -190,6 +173,7 @@ describe('MailboxClient', () => {
       deviceId: 'device-a',
       deviceName: 'Laptop A',
       roomHash,
+      authToken,
       aesKey,
       log: (level, tag, message) => logs.push({ level, tag, message }),
     });
@@ -244,6 +228,7 @@ describe('MailboxClient', () => {
     const db = createTestDb();
     const pairingCode = '23456-789AC';
     const roomHash = await deriveRoomHash(pairingCode);
+    const authToken = await deriveMailboxAuthToken(pairingCode);
     const aesKey = await deriveAesKey(pairingCode);
 
     await setPairing(
@@ -269,6 +254,7 @@ describe('MailboxClient', () => {
       deviceId: 'device-a',
       deviceName: 'Laptop A',
       roomHash,
+      authToken,
       aesKey,
       log: () => {},
     });
@@ -295,6 +281,7 @@ describe('MailboxClient', () => {
     const db = createTestDb();
     const pairingCode = '34567-89ABC';
     const roomHash = await deriveRoomHash(pairingCode);
+    const authToken = await deriveMailboxAuthToken(pairingCode);
     const aesKey = await deriveAesKey(pairingCode);
 
     // Seed sender-side DB to generate realistic H1 -> H2 offline edits
@@ -381,6 +368,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-remote-1',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: env1.iv,
         ciphertext: env1.ciphertext,
@@ -389,6 +377,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-remote-2',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: env2.iv,
         ciphertext: env2.ciphertext,
@@ -397,6 +386,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-own-self',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-a',
         iv: selfEnv.iv,
         ciphertext: selfEnv.ciphertext,
@@ -410,6 +400,7 @@ describe('MailboxClient', () => {
       deviceId: 'device-a',
       deviceName: 'Laptop A',
       roomHash,
+      authToken,
       aesKey,
       log: () => {},
     });
@@ -422,9 +413,8 @@ describe('MailboxClient', () => {
 
     expect(mock.selectQueries[0]).toEqual({
       roomHash,
+      authToken,
       excludedSenderId: 'device-a',
-      orderColumn: 'created_at',
-      ascending: true,
     });
     expect(mock.deleteCalls).toEqual([
       { column: 'id', values: ['row-remote-1', 'row-remote-2'] },
@@ -445,6 +435,7 @@ describe('MailboxClient', () => {
     const pairingCode = '45678-9ABCD';
     const wrongCode = 'ZZZZZ-ZZZZZ';
     const roomHash = await deriveRoomHash(pairingCode);
+    const authToken = await deriveMailboxAuthToken(pairingCode);
     const aesKey = await deriveAesKey(pairingCode);
     const wrongKey = await deriveAesKey(wrongCode);
 
@@ -490,6 +481,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-corrupt-1',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: wrongKeyEnv.iv,
         ciphertext: wrongKeyEnv.ciphertext,
@@ -498,6 +490,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-corrupt-base64',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: '!!!not-base64!!!',
         ciphertext: 'corrupted@@@',
@@ -506,6 +499,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-valid-2',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: validEnv.iv,
         ciphertext: validEnv.ciphertext,
@@ -524,6 +518,7 @@ describe('MailboxClient', () => {
       deviceId: 'device-a',
       deviceName: 'Laptop A',
       roomHash,
+      authToken,
       aesKey,
       log: (level, tag, message) => logs.push({ level, tag, message }),
     });
@@ -548,6 +543,7 @@ describe('MailboxClient', () => {
     const db = createTestDb();
     const pairingCode = '56789-ABCDE';
     const roomHash = await deriveRoomHash(pairingCode);
+    const authToken = await deriveMailboxAuthToken(pairingCode);
     const aesKey = await deriveAesKey(pairingCode);
 
     const senderDb = createTestDb();
@@ -646,6 +642,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-bad-tags',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: badTagsEnv.iv,
         ciphertext: badTagsEnv.ciphertext,
@@ -654,6 +651,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-bad-folder',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: badFolderEnv.iv,
         ciphertext: badFolderEnv.ciphertext,
@@ -662,6 +660,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-bad-ancestors',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: badAncestorsEnv.iv,
         ciphertext: badAncestorsEnv.ciphertext,
@@ -670,6 +669,7 @@ describe('MailboxClient', () => {
       {
         id: 'row-valid',
         room_hash: roomHash,
+        auth_token: authToken,
         sender_id: 'device-b',
         iv: validEnv.iv,
         ciphertext: validEnv.ciphertext,
@@ -683,6 +683,7 @@ describe('MailboxClient', () => {
       deviceId: 'device-a',
       deviceName: 'Laptop A',
       roomHash,
+      authToken,
       aesKey,
       log: () => {},
     });
@@ -704,6 +705,7 @@ describe('MailboxClient', () => {
     const db = createTestDb();
     const pairingCode = '6789A-BCDEF';
     const roomHash = await deriveRoomHash(pairingCode);
+    const authToken = await deriveMailboxAuthToken(pairingCode);
     const aesKey = await deriveAesKey(pairingCode);
 
     const senderDb = createTestDb();
@@ -737,44 +739,32 @@ describe('MailboxClient', () => {
     let stale = false;
     let deleteCalled = false;
     const mockSupabase: MailboxSupabaseLike = {
-      from() {
-        return {
-          select: () => {
-            const builder = {
-              eq: () => builder,
-              neq: () => builder,
-              order: async () => {
-                // Flip stale after select completes (before decrypt/merge)
-                stale = true;
-                return {
-                  data: [
-                    {
-                      id: 'row-stale-1',
-                      room_hash: roomHash,
-                      sender_id: 'device-b',
-                      iv: remoteEnv.iv,
-                      ciphertext: remoteEnv.ciphertext,
-                      created_at: '2026-11-26T10:00:00.000Z',
-                    },
-                  ],
-                  error: null,
-                };
+      async rpc(fn: string) {
+        if (fn === 'mailbox_pull') {
+          stale = true;
+          return {
+            data: [
+              {
+                id: 'row-stale-1',
+                room_hash: roomHash,
+                sender_id: 'device-b',
+                iv: remoteEnv.iv,
+                ciphertext: remoteEnv.ciphertext,
+                created_at: '2026-11-26T10:00:00.000Z',
               },
-            };
-            return builder;
-          },
-          delete: () => ({
-            in: async () => {
-              deleteCalled = true;
-              return { data: null, error: null };
-            },
-          }),
-          insert: async () => {
-            // Flip stale during insert before stamping lastMailboxHash
-            stale = true;
-            return { data: null, error: null };
-          },
-        };
+            ],
+            error: null,
+          };
+        }
+        if (fn === 'mailbox_ack_delete') {
+          deleteCalled = true;
+          return { data: 0, error: null };
+        }
+        if (fn === 'mailbox_push') {
+          stale = true;
+          return { data: 'row-new', error: null };
+        }
+        return { data: null, error: { message: `Unknown RPC: ${fn}` } };
       },
     };
 
@@ -784,6 +774,7 @@ describe('MailboxClient', () => {
       deviceId: 'device-a',
       deviceName: 'Laptop A',
       roomHash,
+      authToken,
       aesKey,
       log: () => {},
       isStale: () => stale,
@@ -807,5 +798,50 @@ describe('MailboxClient', () => {
     );
     await client.pushPending();
     expect((await db.notes.get(localNote.id))?.lastMailboxHash).toBeNull();
+  });
+
+  it('rejects_pull_and_delete_when_auth_token_does_not_match', async () => {
+    const db = createTestDb();
+    const pairingCode = '789AB-CDEFG';
+    const roomHash = await deriveRoomHash(pairingCode);
+    const validAuthToken = await deriveMailboxAuthToken(pairingCode);
+    const wrongAuthToken = 'f'.repeat(64);
+    const aesKey = await deriveAesKey(pairingCode);
+
+    const env = await encryptJson(aesKey, {
+      type: 'SYNC_PAYLOAD',
+      deviceId: 'device-b',
+      deviceName: 'Peer B',
+      folders: [],
+      notes: [],
+    } satisfies MailboxPayload);
+
+    const mock = createMockMailboxSupabase([
+      {
+        id: 'row-protected',
+        room_hash: roomHash,
+        auth_token: validAuthToken,
+        sender_id: 'device-b',
+        iv: env.iv,
+        ciphertext: env.ciphertext,
+        created_at: '2026-11-26T10:00:00.000Z',
+      },
+    ]);
+
+    const attackerClient = new MailboxClient({
+      supabase: mock.supabase,
+      db,
+      deviceId: 'device-attacker',
+      deviceName: 'Attacker',
+      roomHash,
+      authToken: wrongAuthToken,
+      aesKey,
+      log: () => {},
+    });
+
+    const pullRes = await attackerClient.pullAndDelete();
+    expect(pullRes.processedRows).toBe(0);
+    expect(mock.rows).toHaveLength(1);
+    expect(mock.deleteCalls).toHaveLength(0);
   });
 });
