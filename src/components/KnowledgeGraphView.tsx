@@ -30,6 +30,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { attachGraphDragPhysics } from '../graph/graphPhysics';
 import { computeNotesFingerprint } from '../graph/graphService';
 import type {
   FolderRecord,
@@ -102,6 +103,9 @@ export function getCytoscapeStyles(
   showEdgeLabels: boolean
 ): StylesheetStyle[] {
   const isDark = theme === 'dark';
+  const nodeBorderColor = isDark ? '#19191f' : '#ffffff';
+  const accentColor = isDark ? '#a78bfa' : '#7c3aed';
+  const edgeBaseColor = isDark ? '#5a5a6e' : '#a9a9be';
 
   return [
     {
@@ -120,7 +124,7 @@ export function getCytoscapeStyles(
         'text-max-width': '116px',
         'min-zoomed-font-size': 8,
         'transition-property':
-          'opacity, background-color, border-color, border-width, color',
+          'opacity, background-color, border-color, border-width, color, underlay-opacity',
         'transition-duration': 160,
       },
     },
@@ -128,57 +132,54 @@ export function getCytoscapeStyles(
       selector: 'node[kind = "note"]',
       style: {
         shape: 'ellipse',
-        width: 'mapData(weight, 1, 10, 14, 34)',
-        height: 'mapData(weight, 1, 10, 14, 34)',
-        'background-color': isDark ? '#a78bfa' : '#7c3aed',
-        'border-color': isDark ? '#1e1e1e' : '#ffffff',
-        'border-width': 1.5,
+        width: 'mapData(weight, 1, 10, 12, 28)',
+        height: 'mapData(weight, 1, 10, 12, 28)',
+        'background-color': accentColor,
+        'border-color': nodeBorderColor,
+        'border-width': 1.25,
       },
     },
     {
       selector: 'node[kind = "concept"]',
       style: {
         shape: 'ellipse',
-        width: 'mapData(weight, 1, 10, 10, 22)',
-        height: 'mapData(weight, 1, 10, 10, 22)',
-        'background-color': isDark ? '#132a27' : '#f0fdfa',
-        'border-color': isDark ? '#2dd4bf' : '#0f766e',
-        'border-width': isDark ? 1.75 : 2,
+        width: 'mapData(weight, 1, 10, 8, 16)',
+        height: 'mapData(weight, 1, 10, 8, 16)',
+        'background-color': isDark ? '#34d399' : '#10b981',
+        'border-color': nodeBorderColor,
+        'border-width': 1,
       },
     },
     {
       selector: 'node[kind = "folder"]',
       style: {
-        shape: 'diamond',
-        width: 'mapData(weight, 1, 10, 14, 24)',
-        height: 'mapData(weight, 1, 10, 14, 24)',
-        'background-color': isDark ? '#272a30' : '#f1f5f9',
-        'border-color': isDark ? '#94a3b8' : '#475569',
-        'border-width': isDark ? 1.75 : 2,
+        shape: 'ellipse',
+        width: 'mapData(weight, 1, 10, 11, 20)',
+        height: 'mapData(weight, 1, 10, 11, 20)',
+        'background-color': isDark ? '#cbd5e1' : '#64748b',
+        'border-color': nodeBorderColor,
+        'border-width': 1.1,
       },
     },
     {
       selector: 'node[kind = "keyword"]',
       style: {
         shape: 'ellipse',
-        width: 'mapData(weight, 1, 10, 10, 18)',
-        height: 'mapData(weight, 1, 10, 10, 18)',
-        'background-color': isDark ? '#1e1e1e' : '#ffffff',
-        'border-color': isDark ? '#71717a' : '#94a3b8',
-        'border-width': 1.5,
+        width: 'mapData(weight, 1, 10, 7, 13)',
+        height: 'mapData(weight, 1, 10, 7, 13)',
+        'background-color': isDark ? '#71717a' : '#94a3b8',
+        'border-color': nodeBorderColor,
+        'border-width': 0.8,
       },
     },
     {
       selector: 'edge',
       style: {
-        width: 1.1,
-        'line-color': isDark ? '#3a3a42' : '#d4d4d8',
-        opacity: 0.65,
-        'curve-style': 'bezier',
-        'control-point-step-size': 24,
-        'target-arrow-shape': 'triangle',
-        'arrow-scale': 0.6,
-        'target-arrow-color': isDark ? '#3a3a42' : '#d4d4d8',
+        width: 0.95,
+        'line-color': edgeBaseColor,
+        opacity: isDark ? 0.38 : 0.42,
+        'curve-style': 'straight',
+        'target-arrow-shape': 'none',
         label: 'data(label)',
         'font-family':
           'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
@@ -186,8 +187,8 @@ export function getCytoscapeStyles(
         color: isDark ? '#a1a1aa' : '#52525b',
         'text-rotation': 'autorotate',
         'text-opacity': showEdgeLabels ? 0.85 : 0,
-        'text-background-color': isDark ? '#1e1e1e' : '#ffffff',
-        'text-background-opacity': showEdgeLabels ? 0.85 : 0,
+        'text-background-color': isDark ? '#19191f' : '#fcfbfe',
+        'text-background-opacity': showEdgeLabels ? 0.82 : 0,
         'text-background-padding': '2px',
         'text-background-shape': 'roundrectangle',
         'transition-property': 'opacity, line-color, width, text-opacity',
@@ -204,7 +205,7 @@ export function getCytoscapeStyles(
     {
       selector: 'edge.dimmed',
       style: {
-        opacity: 0.14,
+        opacity: 0.12,
         'text-opacity': 0,
       },
     },
@@ -221,21 +222,39 @@ export function getCytoscapeStyles(
     {
       selector: 'node.focal',
       style: {
-        'border-width': 3,
+        'border-width': 2,
         'border-color': isDark ? '#ede9fe' : '#4c1d95',
+        'underlay-color': accentColor,
+        'underlay-padding': 6,
+        'underlay-opacity': isDark ? 0.24 : 0.18,
+        'underlay-shape': 'ellipse',
         'z-index': 20,
+      },
+    },
+    {
+      selector: 'node.grabbed',
+      style: {
+        opacity: 1,
+        'text-opacity': 1,
+        color: isDark ? '#f4f4f6' : '#111216',
+        'font-weight': 600,
+        'underlay-color': accentColor,
+        'underlay-padding': 8,
+        'underlay-opacity': isDark ? 0.28 : 0.22,
+        'underlay-shape': 'ellipse',
+        'z-index': 30,
       },
     },
     {
       selector: 'edge.highlighted',
       style: {
-        opacity: 1,
-        width: 2,
-        'line-color': isDark ? '#a78bfa' : '#7c3aed',
-        'target-arrow-color': isDark ? '#a78bfa' : '#7c3aed',
+        opacity: 0.95,
+        width: 1.8,
+        'line-color': accentColor,
+        'target-arrow-color': accentColor,
         'text-opacity': 1,
         color: isDark ? '#e4e4ec' : '#1e1f24',
-        'text-background-color': isDark ? '#1e1e1e' : '#ffffff',
+        'text-background-color': isDark ? '#19191f' : '#fcfbfe',
         'text-background-opacity': 0.92,
         'text-background-padding': '3px',
         'text-background-shape': 'roundrectangle',
@@ -343,6 +362,8 @@ export function KnowledgeGraphView({
 
   const sheetDragStartYRef = useRef<number | null>(null);
   const sheetPointerIdRef = useRef<number | null>(null);
+  const hasDraggedSheetRef = useRef(false);
+  const isGrabbingNodeRef = useRef(false);
 
   const isHeadless = useMemo(() => shouldUseHeadlessCytoscape(), []);
 
@@ -456,6 +477,7 @@ export function KnowledgeGraphView({
     setIsDraggingSheet(false);
     sheetDragStartYRef.current = null;
     sheetPointerIdRef.current = null;
+    hasDraggedSheetRef.current = false;
   }, [selectedNodeId]);
 
   useEffect(() => {
@@ -497,6 +519,7 @@ export function KnowledgeGraphView({
 
     let cyInstance: Core | null = null;
     let resizeObserver: ResizeObserver | null = null;
+    let detachPhysics: (() => void) | null = null;
     try {
       setRenderError(null);
       cyInstance = cytoscape({
@@ -508,13 +531,13 @@ export function KnowledgeGraphView({
       });
 
       cyInstance.on('mouseover', 'node', (event) => {
-        if (cyInstance) {
+        if (cyInstance && !isGrabbingNodeRef.current) {
           applyNeighborhoodFocus(cyInstance, event.target.id());
         }
       });
 
       cyInstance.on('mouseout', 'node', () => {
-        if (cyInstance) {
+        if (cyInstance && !isGrabbingNodeRef.current) {
           applyNeighborhoodFocus(cyInstance, selectedNodeIdRef.current);
         }
       });
@@ -528,6 +551,24 @@ export function KnowledgeGraphView({
         if (event.target === cyInstance) {
           setSelectedNodeId(null);
         }
+      });
+
+      detachPhysics = attachGraphDragPhysics(cyInstance, {
+        headless: isHeadless,
+        reducedMotion: prefersReducedMotion(),
+        onGrabFocus: (nodeId) => {
+          isGrabbingNodeRef.current = true;
+          layoutRef.current?.stop();
+          if (cyInstance) {
+            applyNeighborhoodFocus(cyInstance, nodeId);
+          }
+        },
+        onReleaseFocus: () => {
+          isGrabbingNodeRef.current = false;
+          if (cyInstance) {
+            applyNeighborhoodFocus(cyInstance, selectedNodeIdRef.current);
+          }
+        },
       });
 
       const layout = cyInstance.layout(getCoseLayoutOptions(isHeadless));
@@ -555,6 +596,9 @@ export function KnowledgeGraphView({
     }
 
     return () => {
+      isGrabbingNodeRef.current = false;
+      detachPhysics?.();
+      detachPhysics = null;
       resizeObserver?.disconnect();
       resizeObserver = null;
       layoutRef.current?.stop();
@@ -671,6 +715,7 @@ export function KnowledgeGraphView({
     sheetDragStartYRef.current = event.clientY;
     sheetPointerIdRef.current =
       typeof event.pointerId === 'number' ? event.pointerId : null;
+    hasDraggedSheetRef.current = true;
     setIsDraggingSheet(true);
     setSheetDragOffset(0);
     if (typeof event.pointerId === 'number') {
@@ -805,7 +850,7 @@ export function KnowledgeGraphView({
               onClick={() => {
                 void onAnalyzeGraph();
               }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--accent-solid)] px-3 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[34px] md:px-3.5 md:py-1.5"
+              className="btn-interactive inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[var(--accent-solid)] px-3 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[34px] md:px-3.5 md:py-1.5"
             >
               <Sparkles
                 className={`h-4 w-4 shrink-0 ${isAnalyzing ? 'animate-pulse' : ''}`}
@@ -858,7 +903,7 @@ export function KnowledgeGraphView({
             onClick={() => setIsFilterOpen((prev) => !prev)}
             aria-expanded={isFilterOpen}
             aria-controls="graph-filter-panel"
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors duration-150 md:hidden ${
+            className={`btn-interactive inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors duration-150 md:hidden ${
               isFilterOpen
                 ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text-normal)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
@@ -885,7 +930,10 @@ export function KnowledgeGraphView({
 
       {/* Main Graph Canvas + Responsive Inspection Panel */}
       <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
-        <div className="relative flex min-h-[300px] min-w-0 flex-1 flex-col bg-[var(--graph-canvas)]">
+        <div
+          className="relative flex min-h-[300px] min-w-0 flex-1 flex-col bg-[var(--graph-canvas)]"
+          style={{ backgroundImage: 'var(--graph-bg-pastel)' }}
+        >
           {/* Top-left floating Legend + Obsidian Filter Panel */}
           <div className="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2">
             {/* Minimal Legend */}
@@ -903,21 +951,21 @@ export function KnowledgeGraphView({
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span
-                    className="inline-block h-2.5 w-2.5 rounded-full border-2 border-[var(--graph-node-concept-border)] bg-[var(--graph-node-concept-bg)]"
+                    className="inline-block h-2.5 w-2.5 rounded-full border border-[var(--graph-node-concept-border)] bg-[var(--graph-node-concept-bg)]"
                     aria-hidden="true"
                   />
                   <span>Khái niệm / Tag</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span
-                    className="inline-block h-2.5 w-2.5 rotate-45 border-[1.5px] border-[var(--graph-node-folder-border)] bg-[var(--graph-node-folder-bg)]"
+                    className="inline-block h-2.5 w-2.5 rounded-full border border-[var(--graph-node-folder-border)] bg-[var(--graph-node-folder-bg)]"
                     aria-hidden="true"
                   />
                   <span>Thư mục</span>
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span
-                    className="inline-block h-2 w-2 rounded-full border-[1.5px] border-[var(--graph-node-kw-border)] bg-[var(--graph-node-kw-bg)]"
+                    className="inline-block h-2 w-2 rounded-full border border-[var(--graph-node-kw-border)] bg-[var(--graph-node-kw-bg)]"
                     aria-hidden="true"
                   />
                   <span>Từ khóa</span>
@@ -929,7 +977,7 @@ export function KnowledgeGraphView({
             <div
               id="graph-filter-panel"
               className={`${
-                isFilterOpen ? 'flex' : 'hidden md:flex'
+                isFilterOpen ? 'flex animate-popover-in' : 'hidden md:flex'
               } pointer-events-auto w-[264px] max-w-full flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-overlay)] p-3 shadow-[var(--shadow-floating)] backdrop-blur-md`}
             >
               <div className="relative">
@@ -1037,7 +1085,7 @@ export function KnowledgeGraphView({
                     setShowConcepts(true);
                     setShowKeywords(true);
                   }}
-                  className="mt-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
+                  className="btn-interactive mt-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
                 >
                   Đặt lại bộ lọc
                 </button>
@@ -1048,7 +1096,7 @@ export function KnowledgeGraphView({
               <div
                 ref={containerRef}
                 aria-label="Bản đồ đồ thị tri thức Cytoscape"
-                className="min-h-[280px] w-full flex-1 bg-[var(--graph-canvas)]"
+                className="min-h-[280px] w-full flex-1 bg-transparent"
               />
 
               {renderError && (
@@ -1068,7 +1116,7 @@ export function KnowledgeGraphView({
                     id="graph-node-list-popover"
                     role="region"
                     aria-label="Danh sách node trên đồ thị"
-                    className="pointer-events-auto max-h-44 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 shadow-[var(--shadow-floating)]"
+                    className="animate-popover-in pointer-events-auto max-h-44 w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 shadow-[var(--shadow-floating)]"
                   >
                     <div className="flex flex-wrap gap-1.5">
                       {visibleGraph.nodes.map((node) => {
@@ -1079,7 +1127,7 @@ export function KnowledgeGraphView({
                             key={node.id}
                             type="button"
                             onClick={() => setSelectedNodeId(node.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 ${
+                            className={`btn-press inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 ${
                               isSelected
                                 ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[var(--text-normal)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)]'
@@ -1087,14 +1135,14 @@ export function KnowledgeGraphView({
                           >
                             <span
                               aria-hidden="true"
-                              className={`inline-block shrink-0 ${
+                              className={`inline-block shrink-0 rounded-full ${
                                 kind === 'note'
-                                  ? 'h-2 w-2 rounded-full bg-[var(--graph-node-note)]'
+                                  ? 'h-2 w-2 bg-[var(--graph-node-note)]'
                                   : kind === 'folder'
-                                    ? 'h-2 w-2 rotate-45 border border-[var(--graph-node-folder-border)] bg-[var(--graph-node-folder-bg)]'
+                                    ? 'h-2 w-2 border border-[var(--graph-node-folder-border)] bg-[var(--graph-node-folder-bg)]'
                                     : kind === 'keyword'
-                                      ? 'h-2 w-2 rounded-full border border-[var(--graph-node-kw-border)] bg-[var(--graph-node-kw-bg)]'
-                                      : 'h-2 w-2 rounded-full border-[1.5px] border-[var(--graph-node-concept-border)] bg-[var(--graph-node-concept-bg)]'
+                                      ? 'h-2 w-2 border border-[var(--graph-node-kw-border)] bg-[var(--graph-node-kw-bg)]'
+                                      : 'h-2 w-2 border border-[var(--graph-node-concept-border)] bg-[var(--graph-node-concept-bg)]'
                               } ${isSelected ? 'ring-1 ring-white/80' : ''}`}
                             />
                             <span className="max-w-[140px] truncate">
@@ -1112,7 +1160,7 @@ export function KnowledgeGraphView({
                   onClick={() => setIsNodeListOpen((prev) => !prev)}
                   aria-expanded={isNodeListVisible}
                   aria-controls="graph-node-list-popover"
-                  className="pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium tabular-nums text-[var(--text-normal)] shadow-[var(--shadow-floating)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
+                  className="btn-interactive pointer-events-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium tabular-nums text-[var(--text-normal)] shadow-[var(--shadow-floating)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
                 >
                   <List className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                   <span>Danh sách node ({visibleGraph.nodes.length})</span>
@@ -1135,7 +1183,7 @@ export function KnowledgeGraphView({
                   onClick={handleZoomIn}
                   aria-label="Phóng to"
                   title="Phóng to"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+                  className="btn-press inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
                 >
                   <ZoomIn className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1145,7 +1193,7 @@ export function KnowledgeGraphView({
                   onClick={handleZoomOut}
                   aria-label="Thu nhỏ"
                   title="Thu nhỏ"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+                  className="btn-press inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
                 >
                   <ZoomOut className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1155,7 +1203,7 @@ export function KnowledgeGraphView({
                   onClick={handleFitGraph}
                   aria-label="Vừa màn hình"
                   title="Vừa màn hình"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+                  className="btn-press inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
                 >
                   <Maximize2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1165,7 +1213,7 @@ export function KnowledgeGraphView({
                   onClick={handleRerunLayout}
                   aria-label="Chạy lại bố cục"
                   title="Chạy lại bố cục"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+                  className="btn-press inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1175,7 +1223,7 @@ export function KnowledgeGraphView({
                   onClick={handleExportPng}
                   aria-label="Xuất PNG"
                   title="Xuất PNG"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+                  className="btn-press inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1191,7 +1239,7 @@ export function KnowledgeGraphView({
               data-testid="graph-sheet-scrim"
               aria-hidden="true"
               onClick={() => setSelectedNodeId(null)}
-              className="fixed inset-0 z-30 bg-[var(--bg-scrim)] transition-opacity duration-150 md:hidden"
+              className="animate-scrim-in fixed inset-0 z-30 bg-[var(--bg-scrim)] transition-opacity duration-150 md:hidden"
             />
 
             <aside
@@ -1203,6 +1251,12 @@ export function KnowledgeGraphView({
                   : undefined
               }
               className={`fixed inset-x-0 bottom-0 z-40 flex max-h-[60vh] w-full flex-col rounded-t-2xl bg-[var(--bg-primary)] shadow-[var(--shadow-modal)] pb-safe md:static md:z-auto md:max-h-none md:w-80 md:shrink-0 md:rounded-none md:border-l md:border-[var(--border-subtle)] md:shadow-none md:pb-0 ${
+                !isDraggingSheet &&
+                sheetDragOffset === 0 &&
+                !hasDraggedSheetRef.current
+                  ? 'animate-sheet-in md:animate-none'
+                  : ''
+              } ${
                 isDraggingSheet
                   ? ''
                   : 'transition-transform duration-200 ease-[var(--ease-out)]'
@@ -1241,7 +1295,7 @@ export function KnowledgeGraphView({
                   type="button"
                   onClick={() => setSelectedNodeId(null)}
                   aria-label="Đóng chi tiết node"
-                  className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[32px] md:min-w-[32px]"
+                  className="btn-press inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[32px] md:min-w-[32px]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1280,7 +1334,7 @@ export function KnowledgeGraphView({
                     <button
                       type="button"
                       onClick={() => onOpenNote(selectedNote.id)}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] md:min-h-[36px]"
+                      className="btn-interactive inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] md:min-h-[36px]"
                     >
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Mở ghi chú</span>
@@ -1321,7 +1375,7 @@ export function KnowledgeGraphView({
                               <button
                                 type="button"
                                 onClick={() => onOpenNote(otherNode.noteId!)}
-                                className="shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2 py-1 text-[11px] font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)]"
+                                className="btn-interactive shrink-0 rounded-md border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2 py-1 text-[11px] font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)]"
                               >
                                 Mở ghi chú
                               </button>

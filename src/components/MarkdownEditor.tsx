@@ -13,6 +13,7 @@ import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   ArrowLeft,
+  Calendar,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -28,6 +29,7 @@ import {
   Link2,
   Pencil,
   Plus,
+  Quote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -133,6 +135,116 @@ const TOOLBAR_ACTIONS: Array<{
   },
 ];
 
+const PASTEL_TAG_STYLES = [
+  {
+    backgroundColor: 'var(--tag-pastel-1-bg)',
+    color: 'var(--tag-pastel-1-fg)',
+  },
+  {
+    backgroundColor: 'var(--tag-pastel-2-bg)',
+    color: 'var(--tag-pastel-2-fg)',
+  },
+  {
+    backgroundColor: 'var(--tag-pastel-3-bg)',
+    color: 'var(--tag-pastel-3-fg)',
+  },
+  {
+    backgroundColor: 'var(--tag-pastel-4-bg)',
+    color: 'var(--tag-pastel-4-fg)',
+  },
+] as const;
+
+function getTagPastelStyle(tag: string) {
+  const normalized = tag.trim().toLowerCase();
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  return PASTEL_TAG_STYLES[hash % PASTEL_TAG_STYLES.length];
+}
+
+function formatShortDate(timestamp: number): string {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  return `${day}/${month}/${year}`;
+}
+
+const CHECKBOX_CHECKMARK_STYLE = {
+  backgroundImage:
+    "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 4.5'/%3E%3C/svg%3E\")",
+  backgroundPosition: 'center',
+  backgroundRepeat: 'no-repeat',
+  backgroundSize: '11px 11px',
+} as const;
+
+const FENCE_OPEN_REGEX = /^\s*(?:>\s*)*(`{3,}|~{3,})/;
+const TASK_LIST_ITEM_REGEX = /^(\s*(?:>\s*)*[-*+][ \t]+\[)([ xX])(\])(?=[ \t]|$)/;
+
+/**
+ * Toggles the Nth (0-based) GFM task list item in a Markdown string,
+ * ignoring fenced code blocks (``` / ~~~) and preserving spacing and line endings.
+ */
+export function toggleMarkdownChecklistItem(
+  content: string,
+  targetIndex: number
+): string {
+  if (!Number.isInteger(targetIndex) || targetIndex < 0) {
+    return content;
+  }
+
+  const lines = content.split(/(\r?\n)/);
+  let fenceChar: string | null = null;
+  let fenceLength = 0;
+  let currentIndex = 0;
+  let changed = false;
+
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i];
+
+    if (fenceChar !== null) {
+      const closeMatch = /^\s*(?:>\s*)*(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLength
+      ) {
+        fenceChar = null;
+        fenceLength = 0;
+      }
+      continue;
+    }
+
+    const openMatch = FENCE_OPEN_REGEX.exec(line);
+    if (openMatch) {
+      fenceChar = openMatch[1][0];
+      fenceLength = openMatch[1].length;
+      continue;
+    }
+
+    const taskMatch = TASK_LIST_ITEM_REGEX.exec(line);
+    if (!taskMatch) {
+      continue;
+    }
+
+    if (currentIndex === targetIndex) {
+      const nextMark = taskMatch[2] === ' ' ? 'x' : ' ';
+      lines[i] =
+        taskMatch[1] + nextMark + taskMatch[3] + line.slice(taskMatch[0].length);
+      changed = true;
+      break;
+    }
+
+    currentIndex += 1;
+  }
+
+  return changed ? lines.join('') : content;
+}
+
 function NoteSyncBadge({
   note,
   onOpenSyncConflict,
@@ -147,7 +259,7 @@ function NoteSyncBadge({
         onClick={() => onOpenSyncConflict?.(note.id)}
         aria-label="Xung đột phiên bản"
         title="Xung đột phiên bản — nhấn để xử lý"
-        className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full border border-[var(--status-conflict-border)] bg-[var(--status-conflict-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--status-conflict-fg)] transition-colors duration-150 hover:brightness-95 md:min-h-[28px]"
+        className="btn-press inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full border border-[var(--status-conflict-border)] bg-[var(--status-conflict-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--status-conflict-fg)] hover:brightness-95 md:min-h-[28px]"
       >
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline">Xung đột phiên bản</span>
@@ -224,7 +336,6 @@ export function MarkdownEditor({
   const [mode, setMode] = useState<EditorMode>('edit');
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [metadataExpanded, setMetadataExpanded] = useState(false);
   const [backlinksExpanded, setBacklinksExpanded] = useState(false);
   const [previewBacklinksExpanded, setPreviewBacklinksExpanded] =
     useState(true);
@@ -240,11 +351,16 @@ export function MarkdownEditor({
   const pendingSelectionRef = useRef<{ start: number; end: number } | null>(
     null
   );
+  const checkboxCounterRef = useRef(0);
+  const latestNoteRef = useRef<NoteRecord | null>(note);
+  const onChangeRef = useRef(onChange);
+
+  latestNoteRef.current = note;
+  onChangeRef.current = onChange;
 
   useEffect(() => {
     setTagDraft('');
     setConfirmDelete(false);
-    setMetadataExpanded(false);
     setBacklinksExpanded(false);
     setWikilinkQuery(null);
     setActiveSuggestionIndex(0);
@@ -419,19 +535,72 @@ export function MarkdownEditor({
           {children}
         </p>
       ),
-      ul: ({ children }) => (
-        <ul className="mb-3.5 list-disc space-y-1.5 pl-6 text-[0.9375rem] text-[var(--text-normal)]">
-          {children}
-        </ul>
-      ),
+      ul: ({ className, children }) => {
+        const isTaskList = Boolean(className?.includes('contains-task-list'));
+        return (
+          <ul
+            className={
+              isTaskList
+                ? 'mb-4 list-none space-y-2 pl-0 text-[0.9375rem] text-[var(--text-normal)]'
+                : 'mb-3.5 list-disc space-y-1.5 pl-6 text-[0.9375rem] text-[var(--text-normal)]'
+            }
+          >
+            {children}
+          </ul>
+        );
+      },
       ol: ({ children }) => (
         <ol className="mb-3.5 list-decimal space-y-1.5 pl-6 text-[0.9375rem] text-[var(--text-normal)]">
           {children}
         </ol>
       ),
-      li: ({ children }) => <li className="leading-[1.65]">{children}</li>,
+      li: ({ className, children }) => {
+        const isTaskItem = Boolean(className?.includes('task-list-item'));
+        if (isTaskItem) {
+          return (
+            <li className="flex flex-wrap items-start gap-x-2.5 gap-y-1 leading-[1.6] transition-colors duration-150 [&:has(>input:checked)]:text-[var(--text-muted)] [&:has(>input:checked)]:line-through [&:has(>input:checked)]:decoration-[var(--text-faint)] [&:has(>p>input:checked)]:text-[var(--text-muted)] [&:has(>p>input:checked)]:line-through [&:has(>p>input:checked)]:decoration-[var(--text-faint)] [&>p]:mb-0 [&>p]:flex [&>p]:items-start [&>p]:gap-2.5 [&>ul]:w-full [&>ul]:pl-7">
+              {children}
+            </li>
+          );
+        }
+        return <li className="leading-[1.65]">{children}</li>;
+      },
+      input: ({ type, checked }) => {
+        if (type !== 'checkbox') {
+          return <input type={type} defaultChecked={checked} />;
+        }
+        const itemIndex = checkboxCounterRef.current;
+        checkboxCounterRef.current += 1;
+        const isChecked = Boolean(checked);
+        return (
+          <input
+            type="checkbox"
+            checked={isChecked}
+            onChange={() => {
+              const currentNote = latestNoteRef.current;
+              if (!currentNote) {
+                return;
+              }
+              const nextContent = toggleMarkdownChecklistItem(
+                currentNote.content,
+                itemIndex
+              );
+              if (nextContent !== currentNote.content) {
+                onChangeRef.current(currentNote.id, { content: nextContent });
+              }
+            }}
+            aria-label={
+              isChecked
+                ? 'Bỏ đánh dấu công việc'
+                : 'Đánh dấu hoàn thành công việc'
+            }
+            style={isChecked ? CHECKBOX_CHECKMARK_STYLE : undefined}
+            className="btn-press mt-[0.2rem] h-[18px] w-[18px] shrink-0 cursor-pointer appearance-none rounded-[6px] border-[1.5px] border-[var(--border-strong)] bg-[var(--bg-primary)] transition-all duration-150 hover:border-[var(--accent)] checked:border-[var(--accent-solid)] checked:bg-[var(--accent-solid)] checked:hover:border-[var(--accent-solid-hover)] checked:hover:bg-[var(--accent-solid-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+          />
+        );
+      },
       blockquote: ({ children }) => (
-        <blockquote className="mb-3.5 border-l-2 border-[var(--border-strong)] bg-[var(--bg-secondary)] px-4 py-2 italic text-[var(--text-muted)]">
+        <blockquote className="mb-4 rounded-r-xl border-l-[3px] border-[var(--accent)] bg-[var(--accent-subtle)]/45 px-4 py-3 italic text-[var(--text-normal)]/90 [&>p:last-child]:mb-0">
           {children}
         </blockquote>
       ),
@@ -545,7 +714,20 @@ export function MarkdownEditor({
     (folder) => folder.id === note.folderId
   );
   const selectedFolderValue = selectedFolderObj ? selectedFolderObj.id : '';
-  const totalTagCount = note.tags.length + inlineOnlyTags.length;
+  const formattedUpdatedDate = formatShortDate(note.updatedAt);
+
+  const handleQuickBlockInsert = (prefix: '## ' | '- [ ] ' | '> ') => {
+    const needsLeadingNewline =
+      note.content.length > 0 && !note.content.endsWith('\n');
+    const insertion = `${needsLeadingNewline ? '\n' : ''}${prefix}`;
+    const nextValue = `${note.content}${insertion}`;
+    const nextCaret = nextValue.length;
+    pendingSelectionRef.current = { start: nextCaret, end: nextCaret };
+    onChange(note.id, { content: nextValue });
+    if (effectiveMode === 'preview') {
+      setMode('edit');
+    }
+  };
 
   const handleAddTag = (event: FormEvent) => {
     event.preventDefault();
@@ -657,24 +839,27 @@ export function MarkdownEditor({
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-primary)] text-[var(--text-normal)]">
-      {/* Compact Single-Row Editor Header */}
-      <div className="flex h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+      {/* Minimalist Mobile / Compact Desktop Editor Header */}
+      <div className="flex h-13 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3 sm:px-4 md:h-12 md:bg-[var(--bg-secondary)]">
+        <div className="flex min-w-0 items-center gap-2">
           {onBackMobile && (
             <button
               type="button"
               onClick={onBackMobile}
               aria-label="Quay lại danh sách"
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:hidden"
+              className="btn-press group inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] text-[var(--text-muted)] shadow-sm hover:border-[var(--border-strong)] hover:text-[var(--text-normal)] md:hidden"
             >
-              <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+              <ArrowLeft
+                className="h-[18px] w-[18px] transition-transform duration-150 group-hover:-translate-x-0.5"
+                aria-hidden="true"
+              />
             </button>
           )}
 
           <div
             role="group"
             aria-label="Chế độ trình soạn thảo"
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-[var(--bg-tertiary)] p-0.5"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--bg-tertiary)] p-0.5 md:rounded-lg"
           >
             {MODE_OPTIONS.map(
               ({ mode: itemMode, label, shortLabel, Icon, desktopOnly }) => {
@@ -688,9 +873,9 @@ export function MarkdownEditor({
                     onClick={() => setMode(itemMode)}
                     className={`${
                       desktopOnly ? 'hidden lg:inline-flex' : 'inline-flex'
-                    } min-h-[34px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-150 md:min-h-[28px] sm:text-sm ${
+                    } btn-press min-h-[34px] items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium md:min-h-[28px] md:rounded-md md:px-2.5 sm:text-sm ${
                       isActive
-                        ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)]'
+                        ? 'border-[var(--border-subtle)]/80 bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-xs'
                         : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
                     }`}
                   >
@@ -717,7 +902,7 @@ export function MarkdownEditor({
           <NoteSyncBadge note={note} onOpenSyncConflict={onOpenSyncConflict} />
 
           {confirmDelete ? (
-            <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2 py-1">
+            <div className="animate-popover-in inline-flex items-center gap-1.5 rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2 py-1 md:rounded-lg">
               <span className="hidden text-xs font-medium text-[var(--status-danger-fg)] sm:inline">
                 Xóa ghi chú?
               </span>
@@ -727,14 +912,14 @@ export function MarkdownEditor({
                   setConfirmDelete(false);
                   onDelete(note.id);
                 }}
-                className="min-h-[32px] rounded-md bg-[var(--status-danger-solid)] px-2.5 py-0.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[var(--status-danger-solid-hover)] md:min-h-[24px]"
+                className="btn-press min-h-[30px] rounded-full bg-[var(--status-danger-solid)] px-2.5 py-0.5 text-xs font-semibold text-white hover:bg-[var(--status-danger-solid-hover)] md:min-h-[24px] md:rounded-md"
               >
                 Xác nhận
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="min-h-[32px] rounded-md border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2 py-0.5 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[24px]"
+                className="btn-press min-h-[30px] rounded-full border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2 py-0.5 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[24px] md:rounded-md"
               >
                 Hủy
               </button>
@@ -745,17 +930,20 @@ export function MarkdownEditor({
               onClick={() => setConfirmDelete(true)}
               aria-label="Xóa ghi chú"
               title="Xóa ghi chú"
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 text-xs font-medium text-[var(--status-danger-fg)] transition-colors duration-150 hover:border-[var(--status-danger-border)] hover:bg-[var(--status-danger-bg)] sm:min-w-0 sm:px-2.5 md:min-h-[30px]"
+              className="btn-press inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--status-danger-fg)] shadow-xs hover:border-[var(--status-danger-border)] hover:bg-[var(--status-danger-bg)] sm:min-w-0 sm:px-2.5 md:min-h-[30px] md:rounded-lg md:bg-[var(--bg-primary)] md:shadow-none"
             >
-              <Trash2 className="h-4 w-4 shrink-0 md:h-3.5 md:w-3.5" aria-hidden="true" />
+              <Trash2
+                className="h-4 w-4 shrink-0 md:h-3.5 md:w-3.5"
+                aria-hidden="true"
+              />
               <span className="hidden sm:inline">Xóa ghi chú</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Title & Collapsible Metadata Strip */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)] px-4 py-3 sm:px-6">
+      {/* Editorial Title & Metadata Block */}
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-primary)] px-4 pb-3.5 pt-4 sm:px-6 md:py-3">
         <input
           type="text"
           value={note.title}
@@ -764,39 +952,29 @@ export function MarkdownEditor({
           }
           placeholder="Tiêu đề ghi chú..."
           aria-label="Tiêu đề ghi chú"
-          className="w-full bg-transparent text-[1.375rem] font-bold leading-[1.3] tracking-[-0.02em] text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none sm:text-2xl"
+          className="w-full bg-transparent text-center text-[1.5rem] font-bold leading-[1.25] tracking-[-0.025em] text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none md:text-left md:text-2xl"
         />
 
-        {/* Mobile Metadata Collapsible Summary Toggle */}
-        <button
-          type="button"
-          onClick={() => setMetadataExpanded((prev) => !prev)}
-          aria-expanded={metadataExpanded}
-          className="flex min-h-[40px] w-full items-center gap-1.5 rounded-lg px-1 text-left text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-secondary)] hover:text-[var(--text-normal)] md:hidden"
-        >
-          {metadataExpanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {/* Compact Date + Folder Metadata Strip */}
+        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 text-xs text-[var(--text-muted)] md:justify-start">
+          {formattedUpdatedDate && (
+            <>
+              <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
+                <Calendar
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]"
+                  aria-hidden="true"
+                />
+                <span>{formattedUpdatedDate}</span>
+              </span>
+              <span aria-hidden="true" className="text-[var(--text-faint)]">
+                ·
+              </span>
+            </>
           )}
-          <span className="truncate">
-            {selectedFolderObj ? selectedFolderObj.name : 'Chưa phân loại'}
-          </span>
-          <span aria-hidden="true" className="text-[var(--text-faint)]">
-            ·
-          </span>
-          <span className="shrink-0 tabular-nums">{totalTagCount} thẻ</span>
-        </button>
 
-        {/* Folder Selector + Manual & Inline Tags */}
-        <div
-          className={`${
-            metadataExpanded ? 'flex' : 'hidden md:flex'
-          } flex-wrap items-center gap-2.5`}
-        >
-          <div className="flex items-center gap-1.5">
+          <div className="inline-flex items-center gap-1.5">
             <Folder
-              className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
+              className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]"
               aria-hidden="true"
             />
             <select
@@ -807,7 +985,7 @@ export function MarkdownEditor({
                   folderId: event.target.value || null,
                 })
               }
-              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-1 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/30"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/30 md:rounded-lg md:py-1"
             >
               <option value="">Không có thư mục</option>
               {activeFolders.map((folder) => (
@@ -817,64 +995,61 @@ export function MarkdownEditor({
               ))}
             </select>
           </div>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {note.tags.map((tag) => (
-              <span
-                key={tag}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-tertiary)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-normal)]"
-              >
-                <Hash
-                  className="h-3 w-3 text-[var(--text-faint)]"
-                  aria-hidden="true"
-                />
-                <span>{tag}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveTag(tag)}
-                  aria-label={`Xóa thẻ ${tag}`}
-                  className="ml-0.5 rounded-full p-0.5 text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-primary)] hover:text-[var(--text-normal)]"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            ))}
-
-            {inlineOnlyTags.map((tag) => (
-              <span
-                key={`inline-${tag}`}
-                title="Từ nội dung"
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-secondary)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)]"
-              >
-                <Hash
-                  className="h-2.5 w-2.5 text-[var(--text-faint)]"
-                  aria-hidden="true"
-                />
-                <span>{tag}</span>
-              </span>
-            ))}
-
-            <form
-              onSubmit={handleAddTag}
-              className="inline-flex items-center gap-1"
+        {/* Inline Pastel Tag Pills + Add Tag Pill */}
+        <div className="flex flex-wrap items-center justify-center gap-1.5 md:justify-start">
+          {note.tags.map((tag) => (
+            <span
+              key={tag}
+              style={getTagPastelStyle(tag)}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-opacity duration-150"
             >
-              <input
-                type="text"
-                value={tagDraft}
-                onChange={(event) => setTagDraft(event.target.value)}
-                placeholder="Thêm #tag..."
-                aria-label="Thêm thẻ"
-                className="w-28 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2 py-1 text-xs text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--accent)] focus:bg-[var(--bg-primary)] focus:ring-2 focus:ring-[var(--accent)]/30"
-              />
+              <Hash className="h-3 w-3 opacity-75" aria-hidden="true" />
+              <span>{tag}</span>
               <button
-                type="submit"
-                aria-label="Gắn thẻ"
-                className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-1.5 py-1 text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]"
+                type="button"
+                onClick={() => handleRemoveTag(tag)}
+                aria-label={`Xóa thẻ ${tag}`}
+                className="btn-press ml-0.5 rounded-full p-0.5 opacity-75 hover:bg-black/10 hover:opacity-100 dark:hover:bg-white/15"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <X className="h-3 w-3" aria-hidden="true" />
               </button>
-            </form>
-          </div>
+            </span>
+          ))}
+
+          {inlineOnlyTags.map((tag) => (
+            <span
+              key={`inline-${tag}`}
+              title="Từ nội dung"
+              style={getTagPastelStyle(tag)}
+              className="inline-flex items-center gap-1 rounded-full border border-dashed border-current/35 px-2.5 py-0.5 text-[11px] font-medium opacity-90"
+            >
+              <Hash className="h-2.5 w-2.5 opacity-75" aria-hidden="true" />
+              <span>{tag}</span>
+            </span>
+          ))}
+
+          <form
+            onSubmit={handleAddTag}
+            className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-secondary)]/80 py-0.5 pl-2.5 pr-1 transition-colors duration-150 focus-within:border-[var(--accent)] focus-within:bg-[var(--bg-primary)] focus-within:ring-2 focus-within:ring-[var(--accent)]/25"
+          >
+            <input
+              type="text"
+              value={tagDraft}
+              onChange={(event) => setTagDraft(event.target.value)}
+              placeholder="+ Thêm thẻ"
+              aria-label="Thêm thẻ"
+              className="w-24 bg-transparent py-0.5 text-xs text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Gắn thẻ"
+              className="btn-press inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--bg-tertiary)] text-[var(--text-muted)] hover:bg-[var(--accent-subtle)] hover:text-[var(--accent)]"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </form>
         </div>
       </div>
 
@@ -908,7 +1083,7 @@ export function MarkdownEditor({
                   onClick={() => handleToolbarAction(item.action)}
                   aria-label={item.ariaLabel}
                   title={item.title}
-                  className="inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-md px-2 text-xs font-semibold text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[30px] md:min-w-[32px]"
+                  className="btn-press inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-md px-2 text-xs font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[30px] md:min-w-[32px]"
                 >
                   {item.renderContent()}
                 </button>
@@ -920,7 +1095,7 @@ export function MarkdownEditor({
               <div
                 role="listbox"
                 aria-label="Gợi ý liên kết ghi chú"
-                className="absolute left-3 top-12 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-1 shadow-[var(--shadow-floating)] sm:left-6"
+                className="animate-popover-in absolute left-3 top-12 z-30 w-72 max-w-[calc(100%-1.5rem)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-1 shadow-[var(--shadow-floating)] sm:left-6"
               >
                 {wikilinkSuggestions.map((candidate, index) => {
                   const isActive = index === clampedSuggestionIndex;
@@ -934,7 +1109,7 @@ export function MarkdownEditor({
                       onClick={() =>
                         insertWikilinkSuggestion(candidate.title.trim())
                       }
-                      className={`flex min-h-[38px] w-full items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors duration-150 ${
+                      className={`btn-press flex min-h-[38px] w-full items-center gap-2 px-3 py-1.5 text-left text-sm ${
                         isActive
                           ? 'bg-[var(--accent-subtle)] font-medium text-[var(--text-normal)]'
                           : 'text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]'
@@ -996,7 +1171,9 @@ export function MarkdownEditor({
           </div>
         )}
 
-        {(effectiveMode === 'preview' || effectiveMode === 'split') && (
+        {(effectiveMode === 'preview' || effectiveMode === 'split') && (() => {
+          checkboxCounterRef.current = 0;
+          return (
           <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--bg-primary)] p-4 sm:p-6">
             <div className="prose-measure mx-auto w-full">
               {note.content.trim().length > 0 ? (
@@ -1021,7 +1198,7 @@ export function MarkdownEditor({
                   type="button"
                   onClick={() => setPreviewBacklinksExpanded((prev) => !prev)}
                   aria-expanded={previewBacklinksExpanded}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-normal)]"
+                  className="btn-press inline-flex min-h-[36px] items-center gap-1.5 rounded-md text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-normal)]"
                 >
                   {previewBacklinksExpanded ? (
                     <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1047,7 +1224,7 @@ export function MarkdownEditor({
                             <button
                               type="button"
                               onClick={() => onSelectNote?.(linkNote.id)}
-                              className="flex min-h-[36px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-[var(--accent)] transition-colors duration-150 hover:bg-[var(--accent-subtle)] hover:text-[var(--accent-hover)]"
+                              className="btn-press flex min-h-[36px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-[var(--accent)] hover:bg-[var(--accent-subtle)] hover:text-[var(--accent-hover)]"
                             >
                               <FileText
                                 className="h-3.5 w-3.5 shrink-0"
@@ -1067,7 +1244,54 @@ export function MarkdownEditor({
               </section>
             </div>
           </div>
-        )}
+          );
+        })()}
+      </div>
+
+      {/* Mobile Quick Block Insert Bar (Phone 2 inspired) */}
+      <div
+        role="group"
+        aria-label="Chèn khối nhanh"
+        className="shrink-0 bg-[var(--bg-primary)] px-3 pb-2.5 pt-1.5 md:hidden"
+      >
+        <div className="flex items-center justify-center gap-1 rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--bg-secondary)]/70 px-2 py-1">
+          <Plus
+            className="mr-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]"
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            onClick={() => handleQuickBlockInsert('## ')}
+            aria-label="Chèn văn bản tiêu đề"
+            className="btn-press inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-normal)]"
+          >
+            <span>Văn bản</span>
+          </button>
+          <span aria-hidden="true" className="text-[var(--text-faint)]">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => handleQuickBlockInsert('- [ ] ')}
+            aria-label="Chèn checklist"
+            className="btn-press inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-normal)]"
+          >
+            <CheckSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Checklist</span>
+          </button>
+          <span aria-hidden="true" className="text-[var(--text-faint)]">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => handleQuickBlockInsert('> ')}
+            aria-label="Chèn trích dẫn"
+            className="btn-press inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-normal)]"
+          >
+            <Quote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Trích dẫn</span>
+          </button>
+        </div>
       </div>
 
       {/* Collapsible Backlinks Footer Bar in Edit-Only Mode */}
@@ -1080,7 +1304,7 @@ export function MarkdownEditor({
             type="button"
             onClick={() => setBacklinksExpanded((prev) => !prev)}
             aria-expanded={backlinksExpanded}
-            className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-normal)]"
+            className="btn-press inline-flex min-h-[36px] items-center gap-1.5 rounded-md text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text-normal)]"
           >
             {backlinksExpanded ? (
               <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1106,7 +1330,7 @@ export function MarkdownEditor({
                       <button
                         type="button"
                         onClick={() => onSelectNote?.(linkNote.id)}
-                        className="flex min-h-[36px] w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs font-medium text-[var(--accent)] transition-colors duration-150 hover:bg-[var(--accent-subtle)] hover:text-[var(--accent-hover)]"
+                        className="btn-press flex min-h-[36px] w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-subtle)] hover:text-[var(--accent-hover)]"
                       >
                         <FileText
                           className="h-3.5 w-3.5 shrink-0"

@@ -16,6 +16,12 @@
   --bg-elevated: #ffffff;
   --bg-overlay: rgba(255, 255, 255, 0.88);
   --bg-scrim: rgba(18, 19, 24, 0.42);
+  --bg-mobile-canvas: #f7f6fb;
+  --mobile-hero-pastel:
+    radial-gradient(ellipse 90% 70% at 12% 0%, rgba(196, 181, 253, 0.42) 0%, rgba(196, 181, 253, 0) 68%),
+    radial-gradient(ellipse 80% 65% at 88% 8%, rgba(254, 215, 198, 0.44) 0%, rgba(254, 215, 198, 0) 65%),
+    radial-gradient(ellipse 65% 55% at 52% 0%, rgba(186, 230, 253, 0.24) 0%, rgba(186, 230, 253, 0) 62%),
+    linear-gradient(180deg, #f3f0fc 0%, #f7f6fb 100%);
 
   /* Borders */
   --border-subtle: #e4e5e9;
@@ -67,17 +73,33 @@
   --diff-del-fg: #9f1239;
   --diff-del-border: #fecdd3;
 
+  /* Pastel Tag Pills (WCAG AA >= 4.5:1 verified) */
+  --tag-pastel-1-bg: #f3efff;
+  --tag-pastel-1-fg: #6d28d9;
+  --tag-pastel-2-bg: #fff1ed;
+  --tag-pastel-2-fg: #b9382c;
+  --tag-pastel-3-bg: #ecfdf5;
+  --tag-pastel-3-fg: #047857;
+  --tag-pastel-4-bg: #edf7ff;
+  --tag-pastel-4-fg: #0369a1;
+
   /* Knowledge Graph (Cytoscape.js) */
   --graph-canvas: #ffffff;
+  --graph-bg-pastel:
+    radial-gradient(circle at 16% 20%, rgba(196, 181, 253, 0.30) 0%, rgba(196, 181, 253, 0) 48%),
+    radial-gradient(circle at 84% 18%, rgba(254, 215, 198, 0.28) 0%, rgba(254, 215, 198, 0) 46%),
+    radial-gradient(circle at 74% 82%, rgba(186, 230, 253, 0.28) 0%, rgba(186, 230, 253, 0) 50%),
+    radial-gradient(circle at 24% 84%, rgba(167, 243, 208, 0.20) 0%, rgba(167, 243, 208, 0) 46%),
+    linear-gradient(160deg, #fcfbfe 0%, #f8f6fc 50%, #fcfbfe 100%);
   --graph-node-note: #7c3aed;
   --graph-node-note-border: #ffffff;
-  --graph-node-concept-bg: #f0fdfa;
-  --graph-node-concept-border: #0f766e;
-  --graph-node-folder-bg: #f1f5f9;
-  --graph-node-folder-border: #475569;
-  --graph-node-kw-bg: #ffffff;
+  --graph-node-concept-bg: #10b981;
+  --graph-node-concept-border: #10b981;
+  --graph-node-folder-bg: #64748b;
+  --graph-node-folder-border: #64748b;
+  --graph-node-kw-bg: #94a3b8;
   --graph-node-kw-border: #94a3b8;
-  --graph-edge: #d4d4d8;
+  --graph-edge: #cbd5e1;
   --graph-edge-active: #7c3aed;
   --graph-label: #353740;
   --graph-label-active: #111216;
@@ -113,6 +135,12 @@
   --bg-elevated: #2a2a2e;
   --bg-overlay: rgba(34, 34, 38, 0.88);
   --bg-scrim: rgba(0, 0, 0, 0.62);
+  --bg-mobile-canvas: #18181d;
+  --mobile-hero-pastel:
+    radial-gradient(ellipse 90% 70% at 15% 0%, rgba(124, 58, 237, 0.22) 0%, rgba(124, 58, 237, 0) 68%),
+    radial-gradient(ellipse 80% 60% at 86% 6%, rgba(79, 70, 229, 0.16) 0%, rgba(79, 70, 229, 0) 64%),
+    radial-gradient(ellipse 60% 50% at 52% 0%, rgba(244, 114, 182, 0.09) 0%, rgba(244, 114, 182, 0) 60%),
+    linear-gradient(180deg, #1f1b2e 0%, #18181d 100%);
 
   /* Borders */
   --border-subtle: #333338;
@@ -164,17 +192,33 @@
   --diff-del-fg: #fda4af;
   --diff-del-border: #5f2230;
 
+  /* Pastel Tag Pills (WCAG AA >= 4.5:1 verified) */
+  --tag-pastel-1-bg: #2b2242;
+  --tag-pastel-1-fg: #d8c8ff;
+  --tag-pastel-2-bg: #362124;
+  --tag-pastel-2-fg: #fec2ba;
+  --tag-pastel-3-bg: #142d26;
+  --tag-pastel-3-fg: #6ee7b7;
+  --tag-pastel-4-bg: #162838;
+  --tag-pastel-4-fg: #7dd3fc;
+
   /* Knowledge Graph (Cytoscape.js) */
   --graph-canvas: #1e1e1e;
+  --graph-bg-pastel:
+    radial-gradient(circle at 18% 22%, rgba(139, 92, 246, 0.14) 0%, rgba(139, 92, 246, 0) 48%),
+    radial-gradient(circle at 82% 20%, rgba(45, 212, 191, 0.10) 0%, rgba(45, 212, 191, 0) 46%),
+    radial-gradient(circle at 72% 82%, rgba(244, 114, 182, 0.09) 0%, rgba(244, 114, 182, 0) 48%),
+    radial-gradient(circle at 26% 80%, rgba(99, 102, 241, 0.10) 0%, rgba(99, 102, 241, 0) 46%),
+    #19191f;
   --graph-node-note: #a78bfa;
-  --graph-node-note-border: #1e1e1e;
-  --graph-node-concept-bg: #132a27;
-  --graph-node-concept-border: #2dd4bf;
-  --graph-node-folder-bg: #272a30;
-  --graph-node-folder-border: #94a3b8;
-  --graph-node-kw-bg: #1e1e1e;
+  --graph-node-note-border: #19191f;
+  --graph-node-concept-bg: #34d399;
+  --graph-node-concept-border: #34d399;
+  --graph-node-folder-bg: #cbd5e1;
+  --graph-node-folder-border: #cbd5e1;
+  --graph-node-kw-bg: #71717a;
   --graph-node-kw-border: #71717a;
-  --graph-edge: #3a3a42;
+  --graph-edge: #3f3f4a;
   --graph-edge-active: #a78bfa;
   --graph-label: #c9c9d1;
   --graph-label-active: #f4f4f6;
@@ -287,6 +331,142 @@
 }
 
 /* ==========================================================================
+   Tactile Motion Utilities & Keyframes
+   ========================================================================== */
+
+@keyframes mn-modal-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mn-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mn-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mn-sheet-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mn-drawer-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mn-view-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@layer components {
+  .btn-interactive {
+    transition-property: color, background-color, border-color, box-shadow, opacity, filter, transform;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .btn-interactive:not(:disabled):not([aria-disabled="true"]):active {
+    transform: scale(0.97);
+  }
+
+  .btn-press {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-duration: var(--duration-fast);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .btn-press:not(:disabled):not([aria-disabled="true"]):active {
+    transform: scale(0.96);
+  }
+
+  .card-interactive {
+    transition-property: color, background-color, border-color, box-shadow, transform;
+    transition-duration: var(--duration-normal);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .card-interactive:not(:disabled):not([aria-disabled="true"]):active {
+    transform: scale(0.985);
+  }
+
+  @media (hover: hover) {
+    .btn-interactive:not(:disabled):not([aria-disabled="true"]):hover {
+      transform: translateY(-1px);
+    }
+
+    .card-interactive:not(:disabled):not([aria-disabled="true"]):hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-floating);
+    }
+  }
+
+  .animate-modal-in {
+    animation: mn-modal-in var(--duration-normal) var(--ease-out) both;
+  }
+
+  .animate-scrim-in {
+    animation: mn-scrim-in 160ms var(--ease-out) both;
+  }
+
+  .animate-popover-in {
+    animation: mn-popover-in var(--duration-fast) var(--ease-out) both;
+  }
+
+  .animate-sheet-in {
+    animation: mn-sheet-in 220ms var(--ease-out) both;
+  }
+
+  .animate-drawer-in {
+    animation: mn-drawer-in var(--duration-normal) var(--ease-out) both;
+  }
+
+  .animate-view-in {
+    animation: mn-view-in 180ms var(--ease-out) both;
+  }
+}
+
+/* ==========================================================================
    Reduced Motion Guard
    ========================================================================== */
 
@@ -298,5 +478,23 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .btn-interactive,
+  .btn-interactive:hover,
+  .btn-interactive:active,
+  .btn-press,
+  .btn-press:active,
+  .card-interactive,
+  .card-interactive:hover,
+  .card-interactive:active,
+  .animate-modal-in,
+  .animate-scrim-in,
+  .animate-popover-in,
+  .animate-sheet-in,
+  .animate-drawer-in,
+  .animate-view-in {
+    animation: none !important;
+    transform: none !important;
   }
 }

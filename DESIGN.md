@@ -33,6 +33,9 @@ All CSS custom properties are defined on `:root` (Light Mode, default) and `.dar
 | `--bg-elevated` | `#ffffff` | `#2a2a2e` | Floating overlays: `[[wikilink]]` popover, node list popover, floating graph controls |
 | `--bg-overlay` | `rgba(255, 255, 255, 0.88)` | `rgba(34, 34, 38, 0.88)` | Translucent Obsidian-style graph Filter/Display panel (`backdrop-filter: blur(10px)`) |
 | `--bg-scrim` | `rgba(18, 19, 24, 0.42)` | `rgba(0, 0, 0, 0.62)` | Backdrop scrim behind modals, mobile sidebar drawer, and mobile graph Bottom Sheet |
+| `--bg-mobile-canvas` | `#f7f6fb` | `#18181d` | Mobile home canvas behind floating search, 2×2 quick action cards, and 2-column note cards |
+| `--mobile-hero-pastel` | Soft lavender / warm peach / sky radial wash fading into `#f7f6fb` | Subtle amethyst / indigo / rose glow fading into `#18181d` | Ambient top wash for the mobile notes home hero |
+| `--graph-bg-pastel` | Soft lavender / peach / sky / mint radial mesh over `#fcfbfe` | Deep obsidian `#19191f` with low-opacity amethyst / teal / rose radial glow | Ambient canvas background behind Knowledge Graph nodes & empty states |
 | `--border-subtle` | `#e4e5e9` | `#333338` | 1px hairline pane dividers, docked cards, toolbar dividers, inputs at rest |
 | `--border-strong` | `#cdd0d8` | `#46464f` | Hover/focused input borders, secondary button borders, divider emphasis |
 | `--text-normal` | `#1e1f24` | `#dadada` | Primary prose, note titles, headings, active controls |
@@ -85,6 +88,17 @@ All CSS custom properties are defined on `:root` (Light Mode, default) and `.dar
 | `--diff-del-fg` | `#9f1239` | `#fda4af` | Removed (`-`) line text & gutter sign |
 | `--diff-del-border` | `#fecdd3` | `#5f2230` | Removed block subtle border |
 
+### 2.4.1 Pastel Tag Pill Tokens (WCAG AA Verified >= 4.5:1)
+
+Note cards and editorial tag headers cycle deterministically across 4 theme-aware pastel tag slots:
+
+| Token Pair | Light Mode (`-bg` / `-fg`) | Dark Mode (`-bg` / `-fg`) | Verified Contrast (Light / Dark) | Tone |
+|---|---|---|---|---|
+| `--tag-pastel-1-*` | `#f3efff` / `#6d28d9` | `#2b2242` / `#d8c8ff` | `6.29:1` / `9.66:1` | Lavender / Amethyst |
+| `--tag-pastel-2-*` | `#fff1ed` / `#b9382c` | `#362124` / `#fec2ba` | `5.20:1` / `9.74:1` | Warm Peach / Rose |
+| `--tag-pastel-3-*` | `#ecfdf5` / `#047857` | `#142d26` / `#6ee7b7` | `5.21:1` / `9.61:1` | Mint / Emerald |
+| `--tag-pastel-4-*` | `#edf7ff` / `#0369a1` | `#162838` / `#7dd3fc` | `5.47:1` / `9.03:1` | Sky Blue |
+
 ### 2.5 Elevation, Radius & Motion Tokens
 
 | Token | Light Mode | Obsidian Dark | Rule |
@@ -94,6 +108,22 @@ All CSS custom properties are defined on `:root` (Light Mode, default) and `.dar
 | `--radius-sm` / `-md` / `-lg` / `-xl` | `6px` / `8px` / `12px` / `16px` | Same | Inputs/buttons `8px`, panels/cards `12px`, modals/sheets `16px`, badges/pills `9999px` |
 | `--duration-fast` / `-normal` | `150ms` / `200ms` | Same | Exit transitions `150ms`, state/enter `180–220ms` |
 | `--ease-out` | `cubic-bezier(0.22, 1, 0.36, 1)` | Same | Restrained exponential ease-out |
+
+#### Reusable Tactile Motion Utilities (`src/index.css`)
+
+All classes below are guarded by `@media (prefers-reduced-motion: reduce)` (clamping `animation: none` and `transform: none`) and gated behind `@media (hover: hover)` for lift transitions so touch devices never suffer stuck hover states:
+
+| Utility Class | Behavior | Intended Target |
+|---|---|---|
+| `.btn-interactive` | Smooth color/border/shadow/transform transition, `-1px` hover lift (pointer devices), `scale(0.97)` press | Primary/secondary CTAs, status pills, action buttons |
+| `.btn-press` | Smooth color/border/transform transition with crisp `scale(0.96)` press | Icon buttons, segmented tabs, nav items, close buttons |
+| `.card-interactive` | Border/shadow/transform lift (`-2px` + `--shadow-floating`) on hover + `scale(0.985)` press | Quick action cards & mobile note cards |
+| `.animate-modal-in` | `scale(0.96 -> 1)` + `translateY(8px -> 0)` + fade in (`200ms`) | Dialog modals (`SyncModal`, `SettingsModal`) |
+| `.animate-scrim-in` | Opacity fade in (`160ms`) | Backdrop scrims |
+| `.animate-popover-in` | `scale(0.96 -> 1)` + `translateY(-4px -> 0)` + fade in (`150ms`) | Autocomplete popovers, filter panels, node list popovers |
+| `.animate-sheet-in` | `translateY(24px -> 0)` + fade in (`220ms`) | Mobile graph Bottom Sheet |
+| `.animate-drawer-in` | `translateX(-16px -> 0)` + fade in (`200ms`) | Mobile folder sidebar drawer |
+| `.animate-view-in` | `translateY(6px -> 0)` + fade in (`180ms`) | Workspace tab & modal tab view transitions |
 
 ---
 
@@ -127,7 +157,7 @@ Do not use fluid `clamp()` headings in product UI; use fixed `rem` steps (1.125�
 
 Every Wave 2 UI PR is audited against these mandatory prohibitions:
 
-1. **Zero Decorative Gradients:** No `bg-gradient-*` on buttons, headers, badges, empty states, or text (`bg-clip-text`). Hierarchy comes from surface step (`--bg-primary` → `--bg-secondary` → `--bg-tertiary`), type weight, and 1px hairlines.
+1. **Restrained Ambient Gradients Only:** No loud `bg-gradient-*` on buttons, headers, badges, empty states, or text (`bg-clip-text`). Hierarchy comes from surface step (`--bg-primary` → `--bg-secondary` → `--bg-tertiary`), type weight, and 1px hairlines. The sole approved ambient washes are `--graph-bg-pastel` (Knowledge Graph canvas) and `--mobile-hero-pastel` (mobile notes home top hero).
 2. **Zero Ghost Cards & Zero Nested Cards:** Declare elevation **once**.
    - Docked panels, sidebar lists, and inline settings/sync sections use a `1px solid var(--border-subtle)` hairline border and **no drop shadow**.
    - Floating overlays (modals, popovers, Bottom Sheet, graph floating pills/panels) use `--shadow-floating` or `--shadow-modal` (plus at most a `1px` crisp edge in dark mode to separate dark-on-dark surfaces — never a thick muddy shadow on a bordered inline card).
@@ -155,14 +185,14 @@ In `KnowledgeGraphView.tsx`, derive a lightweight Cytoscape `data.kind` attribut
 - `node.id.startsWith('concept:kw:')` → `kind: 'keyword'`
 - `node.id.startsWith('concept:tag:')` or other `concept` → `kind: 'concept'`
 
-| Node Kind | Cytoscape Shape | Degree-Scaled Size (`weight: 1..10`) | Light Mode Fill / Stroke | Obsidian Dark Fill / Stroke | Visual Role |
+| Node Kind | Cytoscape Shape | Degree-Scaled Size (`weight: 1..10`) | Light Mode Dot Color | Obsidian Dark Dot Color | Visual Role |
 |---|---|---|---|---|---|
-| **Note** (`kind = "note"`) | `ellipse` (circle) | `14px..34px` (`mapData(weight, 1, 10, 14, 34)`) | Fill `#7c3aed` (Amethyst) · Border `1.5px #ffffff` | Fill `#a78bfa` (Soft Amethyst) · Border `1.5px #1e1e1e` | Primary constellation nodes; hub notes visibly larger |
-| **Tag / Concept** (`kind = "concept"`) | `ellipse` (hollow-ring dot) | `10px..22px` (`mapData(weight, 1, 10, 10, 22)`) | Fill `#f0fdfa` · Border `2px #0f766e` (Muted Teal) | Fill `#132a27` · Border `1.75px #2dd4bf` (Muted Teal) | Instant figure-ground contrast against solid Note dots |
-| **Folder Hub** (`kind = "folder"`) | `diamond` | `14px..24px` (`mapData(weight, 1, 10, 14, 24)`) | Fill `#f1f5f9` · Border `2px #475569` (Cool Slate) | Fill `#272a30` · Border `1.75px #94a3b8` (Cool Slate) | Structural cluster hubs; clearly distinct from notes & tags |
-| **Shared Keyword** (`kind = "keyword"`) | `ellipse` (quiet ring) | `10px..18px` (`mapData(weight, 1, 10, 10, 18)`) | Fill `#ffffff` · Border `1.5px #94a3b8` | Fill `#1e1e1e` · Border `1.5px #71717a` | Whisper-quiet until hovered; toggleable via *Hiện từ khóa chung* |
+| **Note** (`kind = "note"`) | `ellipse` (circle) | `12px..28px` | Solid `#7c3aed` (Amethyst) · subtle border | Solid `#a78bfa` (Soft Amethyst) · subtle border | Primary constellation nodes; hub notes visibly larger with clean underlay halo when `.focal` / `.grabbed` |
+| **Tag / Concept** (`kind = "concept"`) | `ellipse` (circle) | `8px..16px` | Solid `#10b981` (Crisp Emerald) | Solid `#34d399` (Soft Emerald) | Secondary semantic dots (`--graph-node-concept-bg` / `-border`) |
+| **Folder Hub** (`kind = "folder"`) | `ellipse` (circle) | `11px..20px` | Solid `#64748b` (Cool Slate) | Solid `#cbd5e1` (Soft Slate) | Structural cluster dots (`--graph-node-folder-bg` / `-border`) |
+| **Shared Keyword** (`kind = "keyword"`) | `ellipse` (circle) | `7px..13px` | Quiet `#94a3b8` | Quiet `#71717a` | Whisper-quiet neutral dots (`--graph-node-kw-bg` / `-border`); toggleable via *Hiện từ khóa chung* |
 
-> **Forbidden:** Never use `round-rectangle` boxes (`110–165px` wide) or labels centered inside nodes.
+> **Forbidden:** Never use `round-rectangle` boxes (`110–165px` wide), rotated diamonds, thick rings, or labels centered inside nodes.
 
 ### 5.2 Node Labels (Positioned Below Nodes)
 
@@ -190,12 +220,12 @@ In `KnowledgeGraphView.tsx`, derive a lightweight Cytoscape `data.kind` attribut
 
 ### 5.3 Whisper-Quiet Hairline Edges & 1-Hop Glow
 
-- **Default state (airy constellation):**
-  - `width: 1.1`
-  - `line-color`: Light `#d4d4d8` · Dark `#3a3a42`
-  - `opacity: 0.65`
-  - `curve-style: 'bezier'`, `control-point-step-size: 24`
-  - Subtle directional cue on `liên kết` (wikilink) edges only or discreet `target-arrow-shape: 'triangle'`, `arrow-scale: 0.6`, `target-arrow-color` matching `line-color`.
+- **Default state (minimalist clean dot graph):**
+  - `width: 0.95`
+  - `line-color`: Light `#cbd5e1` · Dark `#3f3f4a`
+  - `opacity`: Light `0.42` · Dark `0.38`
+  - `curve-style: 'straight'`
+  - `'target-arrow-shape': 'none'` at rest (zero visual clutter)
   - **Edge labels HIDDEN at rest:** `label: 'data(label)'`, **`'text-opacity': 0`**, `'font-size': 10`, `'text-rotation': 'autorotate'`.
 - **Hover (`mouseover`) & Selection (`tap`) 1-Hop Neighborhood Highlight:**
   - Trigger: on `mouseover` (when no node is currently pinned via `selectedNodeId`, or previewing active hover cleanly) and whenever `selectedNodeId` is set:
@@ -207,8 +237,8 @@ In `KnowledgeGraphView.tsx`, derive a lightweight Cytoscape `data.kind` attribut
   - **Styles:**
     - `.dimmed`: `opacity: 0.14`, `'text-opacity': 0.14`.
     - `node.highlighted`: `opacity: 1`, `'text-opacity': 1`, `color: isDark ? '#f4f4f6' : '#111216'`, `'font-weight': 600`, `'z-index': 10`.
-    - `node.focal`: `'border-width': 3`, `'border-color': isDark ? '#ede9fe' : '#4c1d95'`, `'z-index': 20`.
-    - `edge.highlighted`: `opacity: 1`, `width: 2`, `'line-color': isDark ? '#a78bfa' : '#7c3aed'`, `'target-arrow-color': isDark ? '#a78bfa' : '#7c3aed'`, **`'text-opacity': 1`**, `color: isDark ? '#e4e4ec' : '#1e1f24'`, `'text-background-color': isDark ? '#1e1e1e' : '#ffffff'`, `'text-background-opacity': 0.92`, `'text-background-padding': '3px'`, `'text-background-shape': 'roundrectangle'`, `'z-index': 12`.
+    - `node.focal` / `node.grabbed`: clean subtle Amethyst underlay halo, `'z-index': 20`.
+    - `edge.highlighted`: `opacity: 0.95`, `width: 1.8`, `'line-color': isDark ? '#a78bfa' : '#7c3aed'`, **`'text-opacity': 1`**, `color: isDark ? '#e4e4ec' : '#1e1f24'`, `'text-background-color': isDark ? '#1e1e1e' : '#ffffff'`, `'text-background-opacity': 0.92`, `'text-background-padding': '3px'`, `'text-background-shape': 'roundrectangle'`, `'z-index': 12`.
 
 ### 5.4 Organic `cose` Physics Tuning
 
@@ -241,7 +271,8 @@ const coseOptions = headless
     };
 ```
 
-- **Canvas Background:** Light `#ffffff` (`--graph-canvas`), Dark `#1e1e1e` (`--graph-canvas`). Export PNG (`cy.png({ full: true, scale: 2, bg })`) passes the active `--graph-canvas` hex so exported images match the current theme with crisp contrast.
+- **Canvas Background:** Theme-aware `--graph-bg-pastel` gradient applied to the graph stage wrapper while the Cytoscape container stays `bg-transparent`. Export PNG (`cy.png({ full: true, scale: 2, bg })`) continues passing the active `--graph-canvas` solid hex (`#ffffff` Light / `#1e1e1e` Dark) for clean, high-contrast exported images.
+- **Live Hold/Drag Spring-Force Physics (`src/graph/graphPhysics.ts`):** Grabbing or dragging a node smoothly runs a `requestAnimationFrame` Hooke spring-and-damping loop over the 1-hop & 2-hop neighborhood (with bounded displacement and velocity clamping). On release, it settles gently (~650ms or until velocity < `0.08px`) and cancels `rAF` completely for zero idle CPU. Automatically disabled when `headless` or `prefers-reduced-motion: reduce` is active.
 
 ### 5.5 Floating Canvas Controls & Responsive Inspection
 
@@ -260,7 +291,7 @@ const coseOptions = headless
    - Contents:
      - Search input (`Tìm node trên đồ thị...`)
      - Checkboxes: *Hiện node khái niệm*, *Hiện từ khóa chung* (filters `concept:kw:*`)
-     - Compact Legend: Amethyst solid dot (`Ghi chú`), Teal hollow dot (`Khái niệm / Tag`), Slate diamond (`Thư mục`)
+     - Compact Legend: Amethyst circular dot (`Ghi chú`), Emerald circular dot (`Khái niệm / Tag`), Slate circular dot (`Thư mục`)
      - Collapsible **"Danh sách node ({N})"** trigger button that expands an inline scrollable node list popover (auto-expanded automatically when `renderError !== null` OR `headless === true` so keyboard/screen-reader users and Vitest `jsdom` suites always have full access)
      - Compact single-line privacy note (`ShieldAlert`, `text-[11px] text-[var(--text-muted)]`)
 
@@ -297,8 +328,8 @@ const coseOptions = headless
 - **Left:** Compact `M` monogram badge (`h-7 w-7 rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] font-bold text-xs`) + `MeshNote` wordmark (`font-semibold text-[15px] tracking-[-0.015em]`). On `md+`, segmented mode tabs (`Ghi chú` | `Đồ thị tri thức`) inside `bg-[var(--bg-tertiary)] rounded-lg p-0.5`; active tab uses `bg-[var(--bg-primary)] text-[var(--text-normal)] border border-[var(--border-subtle)]` (no heavy drop shadow).
 - **Right:**
   - Sync Status Pill (opens `SyncModal`): uses semantic `--status-*` tokens; on `< md`, concise label (`P2P`, `E2EE`, `Offline`, `Cục bộ`, `Xung đột (N)` with `tabular-nums`); on `md+`, full label.
-  - Theme Toggle button (`Sun` in Dark / `Moon` in Light, `aria-label`, `min-h-[44px] min-w-[44px] md:min-h-[34px] md:min-w-[34px]`).
-  - Settings button (`Settings` icon; icon-only on `< sm` with `44px` hit target, icon + `Cài đặt` on `sm+`).
+  - Theme Toggle button (`Sun` in Dark / `Moon` in Light with smooth layered rotation + opacity cross-fade, `.btn-press`, `aria-label`, `min-h-[44px] min-w-[44px] md:min-h-[34px] md:min-w-[34px]`).
+  - Settings button (`Settings` icon with subtle hover rotation, `.btn-interactive`; icon-only on `< sm` with `44px` hit target, icon + `Cài đặt` on `sm+`).
 
 ### 6.3 `MobileBottomNav.tsx`
 - Visible strictly on `< md`, hidden when Mobile distraction-free editor is active.
@@ -307,7 +338,7 @@ const coseOptions = headless
   1. **Ghi chú** (`FileText`)
   2. **Đồ thị** (`Network`)
   3. **Đồng bộ** (`Wifi` / `Inbox` / `AlertTriangle` depending on `syncState`; shows a compact `tabular-nums` badge pill in `--status-conflict-*` or `--status-danger-solid` whenever `conflictCount > 0`)
-- Each item: `min-h-[52px]` (`>= 48px` tap area), stacked icon (`h-5 w-5`) + `text-[11px] font-medium` label. Active item uses `text-[var(--accent)]`; inactive uses `text-[var(--text-muted)]`. No loud pill background fills.
+- Each item: `min-h-[54px]` (`>= 48px` tap area), `.btn-press`, stacked icon (`h-5 w-5`) inside a compact capsule (`rounded-full px-4 py-1`) + `text-[11px] font-medium` label. Active item uses `text-[var(--accent)]` with a soft `--accent-subtle` pill behind the icon and subtle `scale-105` icon pop; inactive uses `text-[var(--text-muted)]`.
 
 ### 6.4 `NotesWorkspace.tsx` (Sidebar, Note List & Trash)
 - **Sidebar (`--bg-secondary`, `border-r border-[var(--border-subtle)]`):**

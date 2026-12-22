@@ -9,10 +9,14 @@ import {
 import {
   AlertTriangle,
   Check,
+  FilePlus2,
   FileText,
   Folder,
+  FolderOpen,
   FolderPlus,
+  ListChecks,
   Menu,
+  Network,
   Pencil,
   Plus,
   RotateCcw,
@@ -26,6 +30,17 @@ import type { FolderRecord, NoteRecord } from '../types/index';
 import { extractInlineTags } from '../utils/markdownHelpers';
 import { MarkdownEditor } from './MarkdownEditor';
 
+export interface NoteTemplate {
+  title?: string;
+  content?: string;
+  tags?: string[];
+}
+
+export interface ChecklistPreviewItem {
+  text: string;
+  checked: boolean;
+}
+
 export interface NotesWorkspaceProps {
   folders: FolderRecord[];
   notes: NoteRecord[];
@@ -34,7 +49,10 @@ export interface NotesWorkspaceProps {
   onCreateFolder: (name: string) => void | Promise<unknown>;
   onRenameFolder: (folderId: string, name: string) => void | Promise<unknown>;
   onDeleteFolder: (folderId: string) => void | Promise<unknown>;
-  onCreateNote: (folderId: string | null) => void | Promise<unknown>;
+  onCreateNote: (
+    folderId: string | null,
+    template?: NoteTemplate
+  ) => void | Promise<unknown>;
   onUpdateNote: (
     noteId: string,
     patch: Partial<Pick<NoteRecord, 'folderId' | 'title' | 'content' | 'tags'>>
@@ -51,7 +69,80 @@ export interface NotesWorkspaceProps {
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSeedSampleNotes: () => void | number | Promise<unknown>;
   onOpenConflictModal?: (noteId: string) => void;
+  onOpenGraphTab?: () => void;
   isSeeding?: boolean;
+}
+
+const PASTEL_TAG_PALETTES = [
+  { bg: 'var(--tag-pastel-1-bg)', fg: 'var(--tag-pastel-1-fg)' },
+  { bg: 'var(--tag-pastel-2-bg)', fg: 'var(--tag-pastel-2-fg)' },
+  { bg: 'var(--tag-pastel-3-bg)', fg: 'var(--tag-pastel-3-fg)' },
+  { bg: 'var(--tag-pastel-4-bg)', fg: 'var(--tag-pastel-4-fg)' },
+] as const;
+
+function getPastelTagStyle(tag: string) {
+  let hash = 0;
+  const key = tag.trim().toLowerCase();
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  const palette = PASTEL_TAG_PALETTES[hash % PASTEL_TAG_PALETTES.length];
+  return {
+    backgroundColor: palette.bg,
+    color: palette.fg,
+  };
+}
+
+/**
+ * Extracts up to 2 GFM task list items (`- [ ]` / `- [x]`) for card preview,
+ * ignoring fenced code blocks (` ``` ` and `~~~`).
+ */
+export function extractChecklistPreview(
+  content: string
+): ChecklistPreviewItem[] {
+  const items: ChecklistPreviewItem[] = [];
+  const lines = content.split(/\r?\n/);
+  let openFenceChar: string | null = null;
+  let openFenceLen = 0;
+
+  for (const rawLine of lines) {
+    const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!openFenceChar) {
+        openFenceChar = marker[0];
+        openFenceLen = marker.length;
+      } else if (
+        marker[0] === openFenceChar &&
+        marker.length >= openFenceLen &&
+        rawLine.slice(fenceMatch[0].length).trim().length === 0
+      ) {
+        openFenceChar = null;
+        openFenceLen = 0;
+      }
+      continue;
+    }
+
+    if (openFenceChar) {
+      continue;
+    }
+
+    const taskMatch = rawLine.match(/^\s*[-*+]\s+\[([ xX])\]\s+(.+)$/);
+    if (taskMatch) {
+      const text = taskMatch[2].trim();
+      if (text) {
+        items.push({
+          checked: taskMatch[1].toLowerCase() === 'x',
+          text,
+        });
+        if (items.length >= 2) {
+          break;
+        }
+      }
+    }
+  }
+
+  return items;
 }
 
 function getPreviewSnippet(content: string): string {
@@ -127,6 +218,7 @@ export function NotesWorkspace({
   searchInputRef,
   onSeedSampleNotes,
   onOpenConflictModal,
+  onOpenGraphTab,
   isSeeding = false,
 }: NotesWorkspaceProps) {
   const [viewMode, setViewMode] = useState<'notes' | 'trash'>('notes');
@@ -317,9 +409,29 @@ export function NotesWorkspace({
     setRenameDraft('');
   };
 
+  const selectedFolder = useMemo(
+    () =>
+      selectedFolderId
+        ? (activeFolders.find((folder) => folder.id === selectedFolderId) ??
+          null)
+        : null,
+    [activeFolders, selectedFolderId]
+  );
+
   const handleCreateNoteClick = async () => {
     setViewMode('notes');
     await onCreateNote(selectedFolderId);
+    setMobileView('editor');
+  };
+
+  const handleCreateChecklistClick = async () => {
+    setViewMode('notes');
+    await onCreateNote(selectedFolderId, {
+      title: 'Danh sách công việc',
+      content:
+        '- [ ] Việc cần làm 1\n- [ ] Việc cần làm 2\n- [ ] Việc cần làm 3\n',
+      tags: ['checklist'],
+    });
     setMobileView('editor');
   };
 
@@ -351,7 +463,7 @@ export function NotesWorkspace({
         <div
           aria-hidden="true"
           onClick={() => setMobileDrawerOpen(false)}
-          className="fixed inset-0 z-30 bg-[var(--bg-scrim)] md:hidden"
+          className="animate-scrim-in fixed inset-0 z-30 bg-[var(--bg-scrim)] md:hidden"
         />
       )}
 
@@ -360,7 +472,7 @@ export function NotesWorkspace({
         aria-label="Thư mục và thẻ"
         className={
           mobileDrawerOpen
-            ? 'fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] shadow-[var(--shadow-modal)] md:static md:z-auto md:w-56 md:shadow-none lg:w-60'
+            ? 'animate-drawer-in fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-secondary)] shadow-[var(--shadow-modal)] md:static md:z-auto md:w-56 md:animate-none md:shadow-none lg:w-60'
             : 'hidden md:flex md:w-56 md:shrink-0 md:flex-col md:border-r md:border-[var(--border-subtle)] md:bg-[var(--bg-secondary)] lg:w-60'
         }
       >
@@ -373,7 +485,7 @@ export function NotesWorkspace({
               type="button"
               onClick={() => setIsCreatingFolder((prev) => !prev)}
               aria-label="Tạo thư mục"
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 py-1 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] md:min-h-[28px]"
+              className="btn-interactive inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 py-1 text-xs font-medium text-[var(--text-normal)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] md:min-h-[28px]"
             >
               <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Tạo thư mục</span>
@@ -382,7 +494,7 @@ export function NotesWorkspace({
               type="button"
               onClick={() => setMobileDrawerOpen(false)}
               aria-label="Đóng ngăn thư mục"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:hidden"
+              className="btn-press inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:hidden"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -407,7 +519,7 @@ export function NotesWorkspace({
               <button
                 type="submit"
                 aria-label="Lưu thư mục mới"
-                className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md bg-[var(--accent-solid)] p-1 text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)]"
+                className="btn-press inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md bg-[var(--accent-solid)] p-1 text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)]"
               >
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -518,7 +630,7 @@ export function NotesWorkspace({
                       setRenameDraft(folder.name);
                     }}
                     aria-label={`Đổi tên thư mục ${folder.name}`}
-                    className="rounded p-1.5 text-[var(--text-muted)] opacity-75 transition-colors duration-150 hover:bg-[var(--bg-primary)] hover:text-[var(--text-normal)] hover:opacity-100"
+                    className="btn-press rounded p-1.5 text-[var(--text-muted)] opacity-75 hover:bg-[var(--bg-primary)] hover:text-[var(--text-normal)] hover:opacity-100"
                   >
                     <Pencil className="h-3 w-3" aria-hidden="true" />
                   </button>
@@ -532,7 +644,7 @@ export function NotesWorkspace({
                       void onDeleteFolder(folder.id);
                     }}
                     aria-label={`Xóa thư mục ${folder.name}`}
-                    className="rounded p-1.5 text-[var(--text-muted)] opacity-75 transition-colors duration-150 hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger-fg)] hover:opacity-100"
+                    className="btn-press rounded p-1.5 text-[var(--text-muted)] opacity-75 hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger-fg)] hover:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                   </button>
@@ -617,7 +729,7 @@ export function NotesWorkspace({
                         setSelectedTag(active ? null : tag);
                         setMobileDrawerOpen(false);
                       }}
-                      className={`min-h-[30px] rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors duration-150 md:min-h-0 ${
+                      className={`btn-press min-h-[30px] rounded-full border px-2.5 py-0.5 text-xs font-medium md:min-h-0 ${
                         active
                           ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]'
@@ -633,30 +745,41 @@ export function NotesWorkspace({
         </div>
       </aside>
 
-      {/* Middle Column: Note List or Trash List */}
+      {/* Middle Column: Mobile Pastel Home / Desktop Note List or Trash List */}
       <section
         aria-label={
           viewMode === 'trash' ? 'Danh sách thùng rác' : 'Danh sách ghi chú'
         }
         className={`${
           showEditorOnMobile ? 'hidden md:flex' : 'flex'
-        } min-h-0 w-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-primary)] md:w-68 lg:w-76`}
+        } relative min-h-0 w-full shrink-0 flex-col overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-mobile-canvas)] md:w-68 md:overflow-hidden md:bg-[var(--bg-primary)] lg:w-76`}
       >
-        <div className="space-y-2 border-b border-[var(--border-subtle)] p-2.5 sm:p-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              aria-label="Mở thư mục"
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] px-2.5 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:hidden"
-            >
-              <Menu className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="hidden xs:inline">Thư mục</span>
-            </button>
+        {viewMode === 'notes' && (
+          <div
+            aria-hidden="true"
+            style={{ backgroundImage: 'var(--mobile-hero-pastel)' }}
+            className="pointer-events-none absolute inset-x-0 top-0 z-0 h-64 md:hidden"
+          />
+        )}
 
-            <div className="relative flex-1">
+        {/* Top Hero (mobile notes) + Unified Search Bar */}
+        <div
+          className={`relative z-10 shrink-0 ${
+            viewMode === 'notes'
+              ? 'px-3.5 pt-5 pb-3 md:border-b md:border-[var(--border-subtle)] md:p-3'
+              : 'border-b border-[var(--border-subtle)] p-2.5 sm:p-3'
+          }`}
+        >
+          {viewMode === 'notes' && (
+            <h1 className="mb-3.5 text-[22px] leading-tight font-bold tracking-tight text-[var(--text-normal)] md:hidden">
+              Hôm nay bạn muốn ghi chú gì?
+            </h1>
+          )}
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex flex-1 items-center rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] shadow-[var(--shadow-floating)] transition-[border-color,box-shadow,background-color] duration-150 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/30 md:rounded-lg md:border-[var(--border-subtle)] md:bg-[var(--bg-secondary)] md:shadow-none md:focus-within:bg-[var(--bg-primary)]">
               <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-faint)]"
+                className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-faint)] md:left-2.5"
                 aria-hidden="true"
               />
               <input
@@ -670,8 +793,16 @@ export function NotesWorkspace({
                     : 'Tìm kiếm ghi chú...'
                 }
                 aria-label="Tìm kiếm ghi chú"
-                className="min-h-[44px] w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] py-1.5 pl-8 pr-3 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] transition-colors duration-150 focus:border-[var(--accent)] focus:bg-[var(--bg-primary)] focus:ring-2 focus:ring-[var(--accent)]/30 md:min-h-[36px]"
+                className="min-h-[48px] w-full rounded-2xl bg-transparent py-2 pl-10 pr-12 text-sm text-[var(--text-normal)] placeholder:text-[var(--text-faint)] focus:outline-none md:min-h-[36px] md:rounded-lg md:py-1.5 md:pl-8 md:pr-3"
               />
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-label="Mở thư mục"
+                className="btn-press absolute right-1.5 inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:hidden"
+              >
+                <Menu className="h-4 w-4 shrink-0" aria-hidden="true" />
+              </button>
             </div>
 
             {viewMode === 'notes' && (
@@ -679,16 +810,162 @@ export function NotesWorkspace({
                 type="button"
                 onClick={handleCreateNoteClick}
                 aria-label="Tạo ghi chú mới"
-                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] md:min-h-[36px] md:min-w-0"
+                className="btn-interactive hidden min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] md:inline-flex"
               >
                 <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">Ghi chú</span>
+                <span>Ghi chú</span>
               </button>
             )}
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        {/* Mobile 2x2 Quick Action Grid */}
+        {viewMode === 'notes' && (
+          <div className="relative z-10 grid shrink-0 grid-cols-2 gap-2.5 px-3.5 pt-1 pb-3.5 md:hidden">
+            <button
+              type="button"
+              onClick={handleCreateNoteClick}
+              aria-label="Ghi chú mới nhanh"
+              className="card-interactive flex min-h-[70px] items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] p-3 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)]"
+            >
+              <span
+                style={{
+                  backgroundColor: 'var(--tag-pastel-1-bg)',
+                  color: 'var(--tag-pastel-1-fg)',
+                }}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+              >
+                <FilePlus2 className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold text-[var(--text-normal)]">
+                  Ghi chú mới
+                </span>
+                <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                  Trang trắng
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCreateChecklistClick}
+              aria-label="Tạo checklist nhanh"
+              className="card-interactive flex min-h-[70px] items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] p-3 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)]"
+            >
+              <span
+                style={{
+                  backgroundColor: 'var(--tag-pastel-2-bg)',
+                  color: 'var(--tag-pastel-2-fg)',
+                }}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+              >
+                <ListChecks className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold text-[var(--text-normal)]">
+                  Checklist
+                </span>
+                <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                  Việc cần làm
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="Mở ngăn thư mục nhanh"
+              className="card-interactive flex min-h-[70px] items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] p-3 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)]"
+            >
+              <span
+                style={{
+                  backgroundColor: 'var(--tag-pastel-3-bg)',
+                  color: 'var(--tag-pastel-3-fg)',
+                }}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+              >
+                <FolderOpen className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold text-[var(--text-normal)]">
+                  Thư mục
+                </span>
+                <span className="block truncate text-[11px] text-[var(--text-muted)] tabular-nums">
+                  {activeFolders.length > 0
+                    ? `${activeFolders.length} thư mục`
+                    : 'Quản lý mục'}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenGraphTab?.()}
+              aria-label="Mở Đồ thị tri thức"
+              className="card-interactive flex min-h-[70px] items-center gap-2.5 rounded-2xl border border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] p-3 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)]"
+            >
+              <span
+                style={{
+                  backgroundColor: 'var(--tag-pastel-4-bg)',
+                  color: 'var(--tag-pastel-4-fg)',
+                }}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+              >
+                <Network className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold text-[var(--text-normal)]">
+                  Đồ thị AI
+                </span>
+                <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                  Liên kết ý tưởng
+                </span>
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Mobile "Ghi chú của bạn" Section Header & Active Filters */}
+        {viewMode === 'notes' && (
+          <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 px-3.5 pb-2.5 md:hidden">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <h2 className="text-sm font-semibold text-[var(--text-normal)]">
+                Ghi chú của bạn
+              </h2>
+              {selectedFolder && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFolderId(null)}
+                  aria-label={`Bỏ lọc thư mục ${selectedFolder.name}`}
+                  className="btn-press inline-flex items-center gap-1 rounded-full bg-[var(--accent-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+                >
+                  <span className="max-w-[100px] truncate">
+                    {selectedFolder.name}
+                  </span>
+                  <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </button>
+              )}
+              {selectedTag && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedTag(null)}
+                  aria-label={`Bỏ lọc thẻ ${selectedTag}`}
+                  style={getPastelTagStyle(selectedTag)}
+                  className="btn-press inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                >
+                  <span>#{selectedTag}</span>
+                  <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            <span className="text-xs font-medium text-[var(--text-muted)] tabular-nums">
+              {filteredNotes.length} ghi chú
+            </span>
+          </div>
+        )}
+
+        <div className="relative z-10 flex-1 md:min-h-0 md:overflow-y-auto">
           {viewMode === 'trash' ? (
             trashedNotes.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center p-6 text-center">
@@ -746,7 +1023,7 @@ export function NotesWorkspace({
                         <button
                           type="button"
                           onClick={() => handleRestoreTrashedNote(note.id)}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[30px]"
+                          className="btn-press inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[30px]"
                         >
                           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Khôi phục</span>
@@ -757,14 +1034,14 @@ export function NotesWorkspace({
                             <button
                               type="button"
                               onClick={() => handleConfirmPurgeNote(note.id)}
-                              className="inline-flex min-h-[36px] items-center rounded-lg bg-[var(--status-danger-solid)] px-2.5 py-1 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[var(--status-danger-solid-hover)] md:min-h-[30px]"
+                              className="btn-press inline-flex min-h-[36px] items-center rounded-lg bg-[var(--status-danger-solid)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--status-danger-solid-hover)] md:min-h-[30px]"
                             >
                               Xác nhận
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmPurgeId(null)}
-                              className="inline-flex min-h-[36px] items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[30px]"
+                              className="btn-press inline-flex min-h-[36px] items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[30px]"
                             >
                               Hủy
                             </button>
@@ -773,7 +1050,7 @@ export function NotesWorkspace({
                           <button
                             type="button"
                             onClick={() => setConfirmPurgeId(note.id)}
-                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2.5 py-1 text-xs font-medium text-[var(--status-danger-fg)] transition-colors duration-150 hover:brightness-95 md:min-h-[30px]"
+                            className="btn-press inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2.5 py-1 text-xs font-medium text-[var(--status-danger-fg)] hover:brightness-95 md:min-h-[30px]"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Xóa hẳn</span>
@@ -803,7 +1080,7 @@ export function NotesWorkspace({
                   disabled={seedingBusy}
                   aria-label="Tạo 5 ghi chú mẫu"
                   onClick={handleSeedClick}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                  className="btn-interactive inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
@@ -815,7 +1092,7 @@ export function NotesWorkspace({
                 <button
                   type="button"
                   onClick={handleCreateNoteClick}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[36px]"
+                  className="btn-interactive inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[36px] md:bg-[var(--bg-primary)]"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Tạo ghi chú đầu tiên</span>
@@ -840,43 +1117,80 @@ export function NotesWorkspace({
               </button>
             </div>
           ) : (
-            <ul className="divide-y divide-[var(--border-subtle)]">
+            <ul className="grid grid-cols-2 gap-2.5 px-3 pb-4 md:block md:divide-y md:divide-[var(--border-subtle)] md:p-0">
               {filteredNotes.map((note) => {
                 const isSelected = note.id === selectedNoteId;
                 const combinedTags = noteTagsMap.get(note.id) ?? note.tags;
+                const checklistItems = extractChecklistPreview(note.content);
                 return (
-                  <li key={note.id}>
+                  <li key={note.id} className="min-w-0">
                     <button
                       type="button"
                       onClick={() => handleSelectNoteItem(note.id)}
-                      className={`w-full px-3.5 py-3 text-left transition-colors duration-150 ${
+                      className={`card-interactive flex h-full w-full flex-col justify-between rounded-2xl border p-3.5 text-left shadow-[0_2px_10px_-3px_rgba(18,19,24,0.07)] md:block md:h-auto md:rounded-none md:border-0 md:px-3.5 md:py-3 md:shadow-none md:hover:translate-y-0 md:active:scale-[0.995] ${
                         isSelected
-                          ? 'bg-[var(--accent-subtle)]'
-                          : 'hover:bg-[var(--bg-secondary)]'
+                          ? 'border-[var(--accent)]/40 bg-[var(--accent-subtle)] md:bg-[var(--accent-subtle)]'
+                          : 'border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] hover:bg-[var(--bg-elevated)] md:bg-transparent md:hover:bg-[var(--bg-secondary)]'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="line-clamp-1 text-sm font-semibold text-[var(--text-normal)]">
-                          {note.title.trim() || 'Ghi chú không tiêu đề'}
-                        </span>
-                        {note.syncStatus === 'conflict' && (
-                          <AlertTriangle
-                            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-conflict-fg)]"
-                            aria-label="Có xung đột phiên bản"
-                          />
+                      <div className="min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="line-clamp-2 text-sm font-semibold text-[var(--text-normal)] md:line-clamp-1">
+                            {note.title.trim() || 'Ghi chú không tiêu đề'}
+                          </span>
+                          {note.syncStatus === 'conflict' && (
+                            <AlertTriangle
+                              className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-conflict-fg)]"
+                              aria-label="Có xung đột phiên bản"
+                            />
+                          )}
+                        </div>
+
+                        {checklistItems.length > 0 ? (
+                          <div className="mt-2 space-y-1.5">
+                            {checklistItems.map((item, idx) => (
+                              <div
+                                key={`${note.id}-chk-${idx}`}
+                                className="flex items-start gap-1.5 text-xs leading-snug"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border ${
+                                    item.checked
+                                      ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                                      : 'border-[var(--border-strong)] bg-transparent'
+                                  }`}
+                                >
+                                  {item.checked && (
+                                    <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                  )}
+                                </span>
+                                <span
+                                  className={`line-clamp-1 ${
+                                    item.checked
+                                      ? 'text-[var(--text-faint)] line-through'
+                                      : 'text-[var(--text-muted)]'
+                                  }`}
+                                >
+                                  {item.text}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="mt-1.5 line-clamp-3 text-xs leading-relaxed text-[var(--text-muted)] md:mt-1 md:line-clamp-2">
+                            {getPreviewSnippet(note.content)}
+                          </p>
                         )}
                       </div>
 
-                      <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                        {getPreviewSnippet(note.content)}
-                      </p>
-
                       {combinedTags.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1">
+                        <div className="mt-2.5 flex flex-wrap gap-1 md:mt-2">
                           {combinedTags.slice(0, 3).map((tag) => (
                             <span
                               key={tag}
-                              className="rounded-md bg-[var(--bg-tertiary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)]"
+                              style={getPastelTagStyle(tag)}
+                              className="rounded-full px-2 py-0.5 text-[11px] font-medium"
                             >
                               #{tag}
                             </span>
@@ -929,7 +1243,7 @@ export function NotesWorkspace({
                     onClick={() =>
                       handleRestoreTrashedNote(selectedTrashedNote.id)
                     }
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)]"
+                    className="btn-interactive inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Khôi phục ghi chú</span>
@@ -942,14 +1256,14 @@ export function NotesWorkspace({
                         onClick={() =>
                           handleConfirmPurgeNote(selectedTrashedNote.id)
                         }
-                        className="inline-flex min-h-[38px] items-center rounded-lg bg-[var(--status-danger-solid)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[var(--status-danger-solid-hover)]"
+                        className="btn-interactive inline-flex min-h-[38px] items-center rounded-lg bg-[var(--status-danger-solid)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--status-danger-solid-hover)]"
                       >
                         Xác nhận xóa hẳn
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmPurgeId(null)}
-                        className="inline-flex min-h-[38px] items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)]"
+                        className="btn-press inline-flex min-h-[38px] items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)]"
                       >
                         Hủy
                       </button>
@@ -960,7 +1274,7 @@ export function NotesWorkspace({
                       onClick={() =>
                         setConfirmPurgeId(`pane-${selectedTrashedNote.id}`)
                       }
-                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--status-danger-fg)] transition-colors duration-150 hover:brightness-95"
+                      className="btn-interactive inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--status-danger-fg)] hover:brightness-95"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Xóa hẳn khỏi máy</span>

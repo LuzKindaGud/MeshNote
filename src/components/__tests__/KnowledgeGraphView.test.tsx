@@ -2,6 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import cytoscape from 'cytoscape';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  attachGraphDragPhysics,
+  stepSpringPhysics,
+} from '../../graph/graphPhysics';
 import { computeNotesFingerprint } from '../../graph/graphService';
 import type {
   FolderRecord,
@@ -585,5 +589,202 @@ describe('KnowledgeGraphView', () => {
         vi.unstubAllGlobals();
       }
     }
+  });
+
+  it('uses clean circular ellipse nodes, minimalist straight arrowless edges, and pastel stage background', () => {
+    const lightStyles = getCytoscapeStyles('light', false);
+    const darkStyles = getCytoscapeStyles('dark', false);
+
+    const findStyle = (
+      styles: ReturnType<typeof getCytoscapeStyles>,
+      selector: string
+    ) =>
+      styles.find((s) => s.selector === selector)?.style as Record<
+        string,
+        unknown
+      >;
+
+    // All 4 node kinds are clean circular dots in both themes
+    for (const kind of ['note', 'concept', 'folder', 'keyword']) {
+      expect(findStyle(lightStyles, `node[kind = "${kind}"]`).shape).toBe(
+        'ellipse'
+      );
+      expect(findStyle(darkStyles, `node[kind = "${kind}"]`).shape).toBe(
+        'ellipse'
+      );
+    }
+
+    expect(findStyle(lightStyles, 'node[kind = "note"]')['background-color']).toBe(
+      '#7c3aed'
+    );
+    expect(findStyle(darkStyles, 'node[kind = "note"]')['background-color']).toBe(
+      '#a78bfa'
+    );
+    expect(
+      findStyle(lightStyles, 'node[kind = "concept"]')['background-color']
+    ).toBe('#10b981');
+    expect(
+      findStyle(darkStyles, 'node[kind = "concept"]')['background-color']
+    ).toBe('#34d399');
+    expect(
+      findStyle(lightStyles, 'node[kind = "folder"]')['background-color']
+    ).toBe('#64748b');
+    expect(
+      findStyle(darkStyles, 'node[kind = "folder"]')['background-color']
+    ).toBe('#cbd5e1');
+    expect(
+      findStyle(lightStyles, 'node[kind = "keyword"]')['background-color']
+    ).toBe('#94a3b8');
+    expect(
+      findStyle(darkStyles, 'node[kind = "keyword"]')['background-color']
+    ).toBe('#71717a');
+
+    // Minimalist straight arrowless edges at rest
+    const lightEdge = findStyle(lightStyles, 'edge');
+    const darkEdge = findStyle(darkStyles, 'edge');
+    expect(lightEdge['curve-style']).toBe('straight');
+    expect(lightEdge['target-arrow-shape']).toBe('none');
+    expect(lightEdge.width).toBe(0.95);
+    expect(lightEdge.opacity).toBe(0.42);
+    expect(darkEdge['curve-style']).toBe('straight');
+    expect(darkEdge['target-arrow-shape']).toBe('none');
+    expect(darkEdge.opacity).toBe(0.38);
+
+    // Highlighted edges use crisp Amethyst
+    const lightEdgeActive = findStyle(lightStyles, 'edge.highlighted');
+    const darkEdgeActive = findStyle(darkStyles, 'edge.highlighted');
+    expect(lightEdgeActive['line-color']).toBe('#7c3aed');
+    expect(darkEdgeActive['line-color']).toBe('#a78bfa');
+    expect(lightEdgeActive.width).toBe(1.8);
+    expect(lightEdgeActive.opacity).toBe(0.95);
+
+    // Grabbed and focal halos
+    expect(findStyle(lightStyles, 'node.focal')['underlay-opacity']).toBeGreaterThan(
+      0
+    );
+    expect(findStyle(darkStyles, 'node.grabbed')['underlay-opacity']).toBeGreaterThan(
+      0
+    );
+
+    // Pastel gradient on stage wrapper and transparent canvas container
+    const cache: GraphCacheRecord = {
+      id: 'workspace',
+      sourceMode: 'gemini',
+      fallbackReason: null,
+      analyzedAt: 1_700_000_000_000,
+      fingerprint: 'fp',
+      nodes: [
+        {
+          id: 'note:n1',
+          label: 'Pastel Node',
+          type: 'note',
+          noteId: 'n1',
+          weight: 2,
+        },
+      ],
+      edges: [],
+    };
+    const { unmount } = render(
+      <KnowledgeGraphView
+        notes={[makeNote({ id: 'n1', title: 'Pastel Node' })]}
+        folders={[]}
+        graphCache={cache}
+        isAnalyzing={false}
+        onAnalyzeGraph={vi.fn()}
+        onOpenNote={vi.fn()}
+      />
+    );
+    const canvas = screen.getByLabelText('Bản đồ đồ thị tri thức Cytoscape');
+    expect(canvas.className).toContain('bg-transparent');
+    expect(canvas.parentElement?.style.backgroundImage).toBe(
+      'var(--graph-bg-pastel)'
+    );
+    unmount();
+  });
+
+  it('pulls 1-hop and 2-hop neighbors smoothly toward dragged node and stays bounded', () => {
+    const initialNodes = [
+      { id: 'dragged', x: 300, y: 0, vx: 0, vy: 0, pinned: true, hop: 0 as const },
+      { id: 'hop1', x: 80, y: 0, vx: 0, vy: 0, hop: 1 as const },
+      { id: 'hop2', x: 0, y: 0, vx: 0, vy: 0, hop: 2 as const },
+    ];
+    const edges = [
+      { source: 'dragged', target: 'hop1', restLength: 80 },
+      { source: 'hop1', target: 'hop2', restLength: 80 },
+    ];
+
+    const step1 = stepSpringPhysics({
+      nodes: initialNodes,
+      edges,
+      dt: 1 / 60,
+      maxVelocity: 16,
+      maxStepDisplacement: 14,
+    });
+
+    // Pure function must not mutate input
+    expect(initialNodes[1].x).toBe(80);
+    expect(initialNodes[2].x).toBe(0);
+
+    const draggedAfter = step1.nodes.find((n) => n.id === 'dragged')!;
+    const hop1After = step1.nodes.find((n) => n.id === 'hop1')!;
+    const hop2After = step1.nodes.find((n) => n.id === 'hop2')!;
+
+    // Pinned node stays fixed; 1-hop pulls noticeably toward it
+    expect(draggedAfter.x).toBe(300);
+    expect(draggedAfter.y).toBe(0);
+    expect(hop1After.x).toBeGreaterThan(80);
+    expect(step1.maxVelocity).toBeLessThanOrEqual(16);
+    expect(step1.maxDisplacement).toBeLessThanOrEqual(14);
+
+    // Run several frames so 2-hop follows smoothly with attenuated movement
+    let state = step1.nodes;
+    for (let i = 0; i < 12; i += 1) {
+      const next = stepSpringPhysics({
+        nodes: state,
+        edges,
+        dt: 1 / 60,
+        maxVelocity: 16,
+        maxStepDisplacement: 14,
+      });
+      expect(next.maxVelocity).toBeLessThanOrEqual(16 + 1e-6);
+      expect(next.maxDisplacement).toBeLessThanOrEqual(14 + 1e-6);
+      state = next.nodes;
+    }
+
+    const hop1Final = state.find((n) => n.id === 'hop1')!;
+    const hop2Final = state.find((n) => n.id === 'hop2')!;
+    expect(hop1Final.x - 80).toBeGreaterThan(hop2Final.x - 0);
+    expect(hop2Final.x).toBeGreaterThan(hop2After.x);
+    expect(Number.isFinite(hop1Final.x)).toBe(true);
+    expect(Number.isFinite(hop2Final.x)).toBe(true);
+
+    // Repulsion safely separates exactly overlapping nodes without NaN
+    const overlapStep = stepSpringPhysics({
+      nodes: [
+        { id: 'a', x: 50, y: 50, vx: 0, vy: 0, hop: 1 },
+        { id: 'b', x: 50, y: 50, vx: 0, vy: 0, hop: 1 },
+      ],
+      edges: [],
+      dt: 1 / 60,
+    });
+    const dist = Math.hypot(
+      overlapStep.nodes[0].x - overlapStep.nodes[1].x,
+      overlapStep.nodes[0].y - overlapStep.nodes[1].y
+    );
+    expect(Number.isFinite(dist)).toBe(true);
+    expect(dist).toBeGreaterThan(0);
+
+    // attachGraphDragPhysics cleanly no-ops in headless / reducedMotion mode
+    const cy = cytoscape({
+      headless: true,
+      elements: [{ data: { id: 'a' }, position: { x: 0, y: 0 } }],
+    });
+    const detachHeadless = attachGraphDragPhysics(cy, { headless: true });
+    const detachReduced = attachGraphDragPhysics(cy, { reducedMotion: true });
+    expect(() => {
+      detachHeadless();
+      detachReduced();
+    }).not.toThrow();
+    cy.destroy();
   });
 });

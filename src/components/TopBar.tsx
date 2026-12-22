@@ -135,15 +135,15 @@ export function TopBar({
             role="tab"
             aria-selected={activeTab === 'notes'}
             onClick={() => onTabChange('notes')}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-colors duration-150 ${
+            className={`btn-press inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium ${
               activeTab === 'notes'
-                ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)]'
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[0_1px_2px_rgba(18,19,24,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.3)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
             }`}
           >
             <FileText
-              className={`h-4 w-4 ${
-                activeTab === 'notes' ? 'text-[var(--accent)]' : ''
+              className={`h-4 w-4 transition-transform duration-150 ${
+                activeTab === 'notes' ? 'scale-105 text-[var(--accent)]' : ''
               }`}
               aria-hidden="true"
             />
@@ -155,15 +155,15 @@ export function TopBar({
             role="tab"
             aria-selected={activeTab === 'graph'}
             onClick={() => onTabChange('graph')}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium transition-colors duration-150 ${
+            className={`btn-press inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-sm font-medium ${
               activeTab === 'graph'
-                ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)]'
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[0_1px_2px_rgba(18,19,24,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.3)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
             }`}
           >
             <Network
-              className={`h-4 w-4 ${
-                activeTab === 'graph' ? 'text-[var(--accent)]' : ''
+              className={`h-4 w-4 transition-transform duration-150 ${
+                activeTab === 'graph' ? 'scale-105 text-[var(--accent)]' : ''
               }`}
               aria-hidden="true"
             />
@@ -178,7 +178,7 @@ export function TopBar({
           onClick={onOpenSyncModal}
           aria-label={badge.label}
           title="Mở bảng đồng bộ P2P & Hộp thư E2EE"
-          className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors duration-150 md:min-h-[32px] md:px-3 ${badge.classes}`}
+          className={`btn-interactive inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold md:min-h-[32px] md:px-3 ${badge.classes}`}
         >
           <BadgeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span aria-hidden="true" className="tabular-nums md:hidden">
@@ -194,13 +194,26 @@ export function TopBar({
           onClick={() => onToggleTheme?.()}
           aria-label={themeLabel}
           title={themeLabel}
-          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-subtle)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+          className="btn-press inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
         >
-          {isDark ? (
-            <Sun className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <Moon className="h-4 w-4" aria-hidden="true" />
-          )}
+          <span className="relative flex h-4 w-4 items-center justify-center">
+            <Sun
+              aria-hidden="true"
+              className={`absolute h-4 w-4 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] ${
+                isDark
+                  ? 'rotate-0 scale-100 opacity-100'
+                  : '-rotate-90 scale-75 opacity-0'
+              }`}
+            />
+            <Moon
+              aria-hidden="true"
+              className={`absolute h-4 w-4 transition-[transform,opacity] duration-200 ease-[var(--ease-out)] ${
+                isDark
+                  ? 'rotate-90 scale-75 opacity-0'
+                  : 'rotate-0 scale-100 opacity-100'
+              }`}
+            />
+          </span>
         </button>
 
         <button
@@ -208,9 +221,12 @@ export function TopBar({
           onClick={onOpenSettings}
           aria-label="Cài đặt"
           title="Cài đặt"
-          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 text-sm font-medium text-[var(--text-normal)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] sm:min-w-0 sm:px-2.5 md:min-h-[34px]"
+          className="btn-interactive group inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2 text-sm font-medium text-[var(--text-normal)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-tertiary)] sm:min-w-0 sm:px-2.5 md:min-h-[34px]"
         >
-          <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <Settings
+            className="h-4 w-4 shrink-0 transition-transform duration-200 ease-[var(--ease-out)] group-hover:rotate-45"
+            aria-hidden="true"
+          />
           <span className="hidden sm:inline">Cài đặt</span>
         </button>
       </div>

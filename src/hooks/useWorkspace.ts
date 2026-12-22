@@ -133,8 +133,11 @@ export function useWorkspace(options: UseWorkspaceOptions = {}) {
   );
 
   const handleCreateNote = useCallback(
-    async (folderId: string | null) => {
-      const created = await createNote({ folderId }, database);
+    async (
+      folderId: string | null,
+      template?: { title?: string; content?: string; tags?: string[] }
+    ) => {
+      const created = await createNote({ folderId, ...template }, database);
       await refreshWorkspace();
       if (isMountedRef.current) {
         setSelectedNoteId(created.id);

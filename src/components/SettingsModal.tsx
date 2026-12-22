@@ -199,7 +199,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-scrim)] p-4"
+      className="animate-scrim-in fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-scrim)] p-4"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -210,7 +210,7 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[var(--shadow-modal)]"
+        className="animate-modal-in flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[var(--shadow-modal)]"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex items-center gap-2">
@@ -230,7 +230,7 @@ export function SettingsModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng cài đặt"
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
+            className="btn-press inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[34px] md:min-w-[34px]"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -240,7 +240,7 @@ export function SettingsModal({
           {feedback && (
             <div
               role="status"
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${feedbackStyleClasses}`}
+              className={`animate-view-in flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${feedbackStyleClasses}`}
             >
               {feedback.type === 'success' ? (
                 <CheckCircle2
@@ -294,7 +294,7 @@ export function SettingsModal({
                   type="button"
                   onClick={() => setShowKey((prev) => !prev)}
                   aria-label={showKey ? 'Ẩn API Key' : 'Hiện API Key'}
-                  className="absolute right-1.5 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]"
+                  className="btn-press absolute right-1.5 inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)]"
                 >
                   {showKey ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -313,7 +313,7 @@ export function SettingsModal({
               <button
                 type="submit"
                 disabled={isSaving}
-                className="min-h-[44px] rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-sm font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
+                className="btn-interactive min-h-[44px] rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-sm font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
               >
                 {isSaving ? 'Đang lưu...' : 'Lưu cài đặt'}
               </button>
@@ -334,13 +334,13 @@ export function SettingsModal({
                 onClick={() => {
                   void onExportJson();
                 }}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[36px]"
+                className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[36px]"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
                 <span>Xuất JSON</span>
               </button>
 
-              <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[36px]">
+              <label className="btn-interactive inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[36px]">
                 <Upload className="h-4 w-4" aria-hidden="true" />
                 <span>Nhập JSON</span>
                 <input
@@ -356,7 +356,7 @@ export function SettingsModal({
                 disabled={seedingBusy}
                 aria-label="Tạo 5 ghi chú mẫu"
                 onClick={handleSeedClick}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
               >
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
                 <span>

@@ -346,7 +346,7 @@ export function SyncModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-scrim)] p-3 sm:p-4"
+      className="animate-scrim-in fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-scrim)] p-3 sm:p-4"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -357,7 +357,7 @@ export function SyncModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="sync-modal-title"
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[var(--shadow-modal)]"
+        className="animate-modal-in flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-normal)] shadow-[var(--shadow-modal)]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-6 sm:py-3.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
@@ -383,7 +383,7 @@ export function SyncModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng đồng bộ"
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[36px] md:min-w-[36px]"
+            className="btn-press inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-normal)] md:min-h-[36px] md:min-w-[36px]"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -399,7 +399,7 @@ export function SyncModal({
             role="tab"
             aria-selected={activeTab === 'pair'}
             onClick={() => setActiveTab('pair')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors duration-150 sm:text-sm ${
+            className={`btn-press inline-flex min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold sm:text-sm ${
               activeTab === 'pair'
                 ? 'border-[var(--accent)] text-[var(--text-normal)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -417,7 +417,7 @@ export function SyncModal({
             role="tab"
             aria-selected={activeTab === 'logs'}
             onClick={() => setActiveTab('logs')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors duration-150 sm:text-sm ${
+            className={`btn-press inline-flex min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold sm:text-sm ${
               activeTab === 'logs'
                 ? 'border-[var(--accent)] text-[var(--text-normal)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -440,7 +440,7 @@ export function SyncModal({
             role="tab"
             aria-selected={activeTab === 'conflicts'}
             onClick={() => setActiveTab('conflicts')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors duration-150 sm:text-sm ${
+            className={`btn-press inline-flex min-h-[44px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold sm:text-sm ${
               activeTab === 'conflicts'
                 ? 'border-[var(--accent)] text-[var(--text-normal)]'
                 : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -463,7 +463,7 @@ export function SyncModal({
           {errorMessage && (
             <div
               role="alert"
-              className="mb-4 flex items-center gap-2 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2.5 text-xs font-medium text-[var(--status-danger-fg)]"
+              className="animate-view-in mb-4 flex items-center gap-2 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2.5 text-xs font-medium text-[var(--status-danger-fg)]"
             >
               <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{errorMessage}</span>
@@ -471,7 +471,7 @@ export function SyncModal({
           )}
 
           {activeTab === 'pair' && (
-            <div className="space-y-4">
+            <div key="pair" className="animate-view-in space-y-4">
               {!syncState.pairing ? (
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <div className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
@@ -491,7 +491,7 @@ export function SyncModal({
                       onClick={() => {
                         void handleCreatePairClick();
                       }}
-                      className="mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[var(--accent-solid)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[40px]"
+                      className="btn-interactive mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[var(--accent-solid)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[40px]"
                     >
                       <Link2 className="h-4 w-4" aria-hidden="true" />
                       <span>Tạo mã ghép nối &amp; QR</span>
@@ -533,7 +533,7 @@ export function SyncModal({
                     <button
                       type="submit"
                       disabled={isBusy}
-                      className="mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[var(--accent-solid)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[40px]"
+                      className="btn-interactive mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[var(--accent-solid)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[40px]"
                     >
                       <span>Tham gia</span>
                     </button>
@@ -569,7 +569,7 @@ export function SyncModal({
                           <button
                             type="button"
                             onClick={() => setShowCode((prev) => !prev)}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
+                            className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
                           >
                             {showCode ? (
                               <>
@@ -594,7 +594,7 @@ export function SyncModal({
                                 );
                               }
                             }}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
+                            className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
                           >
                             {copiedType === 'code' ? (
                               <>
@@ -622,7 +622,7 @@ export function SyncModal({
                             onClick={() => {
                               void handleCopyText(pairingUrl, 'url');
                             }}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
+                            className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs font-medium text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] md:min-h-[34px]"
                           >
                             {copiedType === 'url' ? (
                               <>
@@ -686,7 +686,7 @@ export function SyncModal({
                         onClick={() => {
                           void handleSyncNowClick();
                         }}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-sm font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
+                        className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-sm font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
                       >
                         <RefreshCw
                           className={`h-4 w-4 ${syncState.isSyncing ? 'animate-spin' : ''}`}
@@ -703,7 +703,7 @@ export function SyncModal({
                         onClick={() => {
                           void handleUnpairClick();
                         }}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-4 py-2 text-sm font-semibold text-[var(--status-danger-fg)] transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
+                        className="btn-interactive inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-4 py-2 text-sm font-semibold text-[var(--status-danger-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[38px]"
                       >
                         <Link2Off className="h-4 w-4" aria-hidden="true" />
                         <span>Ngắt ghép nối</span>
@@ -729,7 +729,7 @@ export function SyncModal({
           )}
 
           {activeTab === 'logs' && (
-            <div className="space-y-2">
+            <div key="logs" className="animate-view-in space-y-2">
               {syncState.logs.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-secondary)] p-8 text-center">
                   <p className="text-sm font-medium text-[var(--text-normal)]">
@@ -769,7 +769,7 @@ export function SyncModal({
           )}
 
           {activeTab === 'conflicts' && (
-            <div className="space-y-4">
+            <div key="conflicts" className="animate-view-in space-y-4">
               {conflicts.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-secondary)] p-8 text-center">
                   <p className="text-sm font-medium text-[var(--text-normal)]">
@@ -906,7 +906,7 @@ export function SyncModal({
                                 [conflict.id]: 'diff',
                               }))
                             }
-                            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[32px] ${
+                            className={`btn-press inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[32px] ${
                               effectiveMode === 'diff'
                                 ? 'bg-[var(--bg-primary)] text-[var(--text-normal)]'
                                 : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -925,7 +925,7 @@ export function SyncModal({
                                 [conflict.id]: 'side-by-side',
                               }))
                             }
-                            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150 md:min-h-[32px] ${
+                            className={`btn-press inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium md:min-h-[32px] ${
                               effectiveMode === 'side-by-side'
                                 ? 'bg-[var(--bg-primary)] text-[var(--text-normal)]'
                                 : 'text-[var(--text-muted)] hover:text-[var(--text-normal)]'
@@ -1016,7 +1016,7 @@ export function SyncModal({
                           onClick={() => {
                             void handleResolveClick(conflict.id, 'keep-local');
                           }}
-                          className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--text-normal)] transition-colors duration-150 hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                          className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] px-3.5 py-2 text-xs font-semibold text-[var(--text-normal)] hover:bg-[var(--bg-tertiary)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
                         >
                           Giữ bản máy này
                         </button>
@@ -1026,7 +1026,7 @@ export function SyncModal({
                           onClick={() => {
                             void handleResolveClick(conflict.id, 'keep-remote');
                           }}
-                          className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[var(--status-mailbox-border)] bg-[var(--status-mailbox-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--status-mailbox-fg)] transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                          className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg border border-[var(--status-mailbox-border)] bg-[var(--status-mailbox-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--status-mailbox-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
                         >
                           Lấy bản thiết bị kia
                         </button>
@@ -1036,7 +1036,7 @@ export function SyncModal({
                           onClick={() => {
                             void handleResolveClick(conflict.id, 'keep-both');
                           }}
-                          className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] transition-colors duration-150 hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
+                          className="btn-interactive inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-solid-fg)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-[36px]"
                         >
                           Giữ cả hai bản
                         </button>

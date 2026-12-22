@@ -158,7 +158,10 @@ export function App() {
         hiddenOnMobile={isMobileChromeHidden}
       />
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        key={activeTab}
+        className="animate-view-in flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
         {activeTab === 'notes' ? (
           <NotesWorkspace
             folders={folders}
@@ -179,6 +182,7 @@ export function App() {
             searchInputRef={searchInputRef}
             onSeedSampleNotes={handleSeedSampleNotes}
             onOpenConflictModal={() => openSyncModal('conflicts')}
+            onOpenGraphTab={() => handleTabChange('graph')}
             isSeeding={isSeeding}
           />
         ) : (
