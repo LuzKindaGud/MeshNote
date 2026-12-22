@@ -35,7 +35,7 @@ Nếu một thiết bị ngoại tuyến, gói thay đổi đã mã hóa đượ
 Mọi thông điệp signaling, gói đồng bộ trong hộp thư và dữ liệu truyền qua [[Đồng bộ WebRTC P2P]] đều được bảo vệ bằng **AES-256-GCM**.
 
 ## Dẫn xuất khóa từ mã ghép đôi
-- Mã ghép đôi (dạng \`MESH-XXXX-XXXX\`) được chuẩn hóa trước khi băm.
+- Mã ghép đôi (dạng \`XXXXX-XXXXX\`) được chuẩn hóa trước khi băm.
 - \`deriveRoomHash\` tạo định danh phòng 64 ký tự hex để máy chủ không biết mã gốc.
 - \`deriveAesKey\` dùng **PBKDF2-SHA256** (100.000 vòng) để sinh khóa mã hóa đối xứng.
 

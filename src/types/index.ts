@@ -26,6 +26,7 @@ export interface NoteRecord {
   updatedBy: string;
   deletedAt: number | null;
   syncStatus: SyncStatus;
+  purgedLocally?: boolean;
 }
 
 export interface NoteSnapshot {
@@ -67,11 +68,19 @@ export interface GraphEdge {
   label: string;
 }
 
+export type GraphFallbackReason =
+  | 'NO_API_KEY'
+  | 'RATE_LIMITED'
+  | 'OFFLINE'
+  | 'GEMINI_ERROR'
+  | 'INVALID_RESPONSE';
+
 export interface GraphCacheRecord {
   id: 'workspace';
   nodes: GraphNode[];
   edges: GraphEdge[];
   sourceMode: 'gemini' | 'local-fallback';
+  fallbackReason?: GraphFallbackReason | null;
   analyzedAt: number;
   fingerprint: string;
 }
@@ -87,7 +96,8 @@ export type MetaEntry =
   | { key: 'deviceId'; value: string }
   | { key: 'deviceName'; value: string }
   | { key: 'pairing'; value: PairingMeta | null }
-  | { key: 'customGeminiKey'; value: string | null };
+  | { key: 'customGeminiKey'; value: string | null }
+  | { key: 'theme'; value: 'light' | 'dark' };
 
 export type MetaKey = MetaEntry['key'];
 

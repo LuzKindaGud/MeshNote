@@ -247,12 +247,21 @@ function validateNoteRecord(record: unknown, index: number): NoteRecord {
   ) {
     throw new Error(`Invalid note.syncStatus${context}`);
   }
+  if (
+    raw.purgedLocally !== undefined &&
+    typeof raw.purgedLocally !== 'boolean'
+  ) {
+    throw new Error(`Invalid note.purgedLocally${context}`);
+  }
 
   return {
     ...snapshot,
     ancestorHashes: snapshot.ancestorHashes.slice(-MAX_ANCESTOR_HASHES),
     lastMailboxHash: raw.lastMailboxHash,
     syncStatus: raw.syncStatus as NoteRecord['syncStatus'],
+    ...(raw.purgedLocally !== undefined
+      ? { purgedLocally: raw.purgedLocally }
+      : {}),
   };
 }
 
@@ -391,6 +400,29 @@ export async function setCustomGeminiKey(
     key: 'customGeminiKey',
     value: trimmed.length > 0 ? trimmed : null,
   });
+}
+
+/**
+ * Retrieves the persisted UI theme preference, defaulting to 'light'.
+ */
+export async function getTheme(
+  database: MeshNoteDB = db
+): Promise<'light' | 'dark'> {
+  const entry = await database.meta.get('theme');
+  if (!entry || entry.key !== 'theme') {
+    return 'light';
+  }
+  return entry.value === 'dark' ? 'dark' : 'light';
+}
+
+/**
+ * Persists the UI theme preference in IndexedDB metadata.
+ */
+export async function setTheme(
+  theme: 'light' | 'dark',
+  database: MeshNoteDB = db
+): Promise<void> {
+  await database.meta.put({ key: 'theme', value: theme });
 }
 
 /**
@@ -614,6 +646,100 @@ export async function softDeleteNote(
 
   await database.notes.put(updated);
   return updated;
+}
+
+/**
+ * Restores a soft-deleted note from Trash, clearing its tombstone and falling back
+ * to root folder (folderId = null) if its original folder is missing or soft-deleted.
+ */
+export async function restoreNote(
+  id: string,
+  database: MeshNoteDB = db
+): Promise<NoteRecord> {
+  const existing = await database.notes.get(id);
+  if (!existing) {
+    throw new Error(`Note not found: ${id}`);
+  }
+
+  const { deviceId } = await getOrInitDeviceInfo(database);
+  const syncStatus = await getPendingOrLocalStatus(database);
+
+  let folderId = existing.folderId;
+  if (folderId !== null) {
+    const folder = await database.folders.get(folderId);
+    if (!folder || folder.deletedAt !== null) {
+      folderId = null;
+    }
+  }
+
+  const deletedAt = null;
+  const nextContentHash = await computeNoteContentHash({
+    folderId,
+    title: existing.title,
+    content: existing.content,
+    tags: existing.tags,
+    deletedAt,
+  });
+
+  const ancestorHashes = appendAncestorHash(
+    existing.ancestorHashes,
+    existing.contentHash,
+    nextContentHash
+  );
+
+  const updated: NoteRecord = {
+    ...existing,
+    folderId,
+    version: existing.version + 1,
+    contentHash: nextContentHash,
+    ancestorHashes,
+    updatedAt: Date.now(),
+    updatedBy: deviceId,
+    deletedAt,
+    purgedLocally: false,
+    syncStatus,
+  };
+
+  await database.notes.put(updated);
+  return updated;
+}
+
+/**
+ * Permanently hides or deletes a note from Trash locally without causing peer resurrection.
+ * Unpaired or never-synced notes are deleted outright; previously synced notes keep their
+ * tombstone intact with `purgedLocally = true`. Associated conflicts are always removed.
+ */
+export async function purgeNoteLocally(
+  id: string,
+  database: MeshNoteDB = db
+): Promise<void> {
+  const pairing = await getPairing(database);
+  const isPaired = pairing !== null;
+
+  await database.transaction(
+    'rw',
+    [database.notes, database.conflicts],
+    async () => {
+      const existing = await database.notes.get(id);
+      if (!existing) {
+        throw new Error(`Note not found: ${id}`);
+      }
+
+      await database.conflicts.where('noteId').equals(id).delete();
+
+      const neverSynced =
+        existing.baseHash === null && existing.lastMailboxHash === null;
+
+      if (!isPaired || neverSynced) {
+        await database.notes.delete(id);
+      } else {
+        await database.notes.put({
+          ...existing,
+          purgedLocally: true,
+        });
+      }
+    }
+  );
 }
 
 /**

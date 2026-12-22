@@ -1,0 +1,87 @@
+%%{init: {
+  'theme': 'base',
+  'themeVariables': {
+    'fontFamily': 'Segoe UI, Arial, sans-serif',
+    'fontSize': '13px',
+    'primaryColor': '#EEF4FF',
+    'primaryTextColor': '#0F172A',
+    'primaryBorderColor': '#2563EB',
+    'lineColor': '#475569',
+    'background': '#FFFFFF'
+  }
+}}%%
+erDiagram
+    %% ==========================================================
+    %% Tầng 1: Local IndexedDB (MeshNoteDB trên trình duyệt)
+    %% ==========================================================
+    FOLDERS ||--o{ FOLDERS : "chứa thư mục con (parentId)"
+    FOLDERS ||--o{ NOTES : "chứa ghi chú (folderId)"
+    NOTES ||--o{ CONFLICTS : "phát sinh xung đột (noteId)"
+    NOTES }o--|| GRAPH_CACHE : "tổng hợp thành đồ thị"
+
+    FOLDERS {
+        string id PK "Local IndexedDB (MeshNoteDB)"
+        string name
+        string parentId FK "nullable"
+        number updatedAt
+        string updatedBy
+        number deletedAt "nullable tombstone"
+        string syncStatus "local|synced|pending"
+        number lastMailboxUpdatedAt "nullable"
+    }
+
+    NOTES {
+        string id PK "Local IndexedDB (MeshNoteDB)"
+        string folderId FK "nullable"
+        string title
+        string content
+        string[] tags
+        number version
+        string contentHash
+        string baseHash "nullable"
+        string[] ancestorHashes "max 30"
+        string lastMailboxHash "nullable"
+        number updatedAt
+        string updatedBy
+        number deletedAt "nullable tombstone"
+        string syncStatus "local|synced|pending|conflict"
+        boolean purgedLocally "optional, local-only"
+    }
+
+    CONFLICTS {
+        string id PK "Local IndexedDB (MeshNoteDB)"
+        string noteId FK
+        json localSnapshot
+        json remoteSnapshot
+        string remoteDeviceName
+        number detectedAt
+    }
+
+    GRAPH_CACHE {
+        string id PK "Local IndexedDB - workspace"
+        json nodes
+        json edges
+        string sourceMode "gemini|local-fallback"
+        string fallbackReason "nullable"
+        number analyzedAt
+        string fingerprint
+    }
+
+    META {
+        string key PK "Local IndexedDB - deviceId|deviceName|pairing|customGeminiKey|theme"
+        json value
+    }
+
+    %% ==========================================================
+    %% Tầng 2: Cloud Relay (Supabase PostgreSQL)
+    %% Không có khóa ngoại SQL xuyên CSDL từ META sang SYNC_MAILBOX;
+    %% liên kết logic bằng room_hash (SHA-256 dẫn xuất từ pairingCode).
+    %% ==========================================================
+    SYNC_MAILBOX {
+        uuid id PK "Cloud Relay (Supabase PostgreSQL)"
+        text room_hash "Liên kết logic với META.pairing.roomHash (SHA-256, không FK SQL)"
+        text sender_id
+        text iv "AES-256-GCM IV"
+        text ciphertext "Gói đồng bộ mã hóa E2EE"
+        timestamptz created_at
+    }
