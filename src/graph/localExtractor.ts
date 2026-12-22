@@ -1,4 +1,10 @@
 import type { GraphEdge, GraphNode, NoteRecord } from '../types/index';
+import {
+  extractInlineTags,
+  extractWikilinkTargets,
+  stripMarkdownCodeSpans,
+  stripUrls,
+} from '../utils/markdownHelpers';
 
 const MAX_SHARED_KEYWORDS = 20;
 const MIN_KEYWORD_LENGTH = 3;
@@ -254,41 +260,8 @@ function normalizeTitle(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function stripMarkdownCodeSpans(markdown: string): string {
-  return markdown
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`[^`\r\n]*`/g, ' ');
-}
-
-function stripUrls(text: string): string {
-  return text.replace(/https?:\/\/\S+/gi, ' ');
-}
-
-function extractInlineTags(proseWithoutCodeAndUrls: string): string[] {
-  const tags: string[] = [];
-  const regex = /(?:^|[\s(])#([\p{L}][\p{L}\p{N}_-]{0,63})/gu;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(proseWithoutCodeAndUrls)) !== null) {
-    tags.push(match[1]);
-  }
-  return tags;
-}
-
-function extractWikilinkTargets(proseWithoutCode: string): string[] {
-  const targets: string[] = [];
-  const regex = /\[\[([^[\]\r\n]+?)\]\]/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(proseWithoutCode)) !== null) {
-    const raw = match[1].split('|')[0].split('#')[0].trim();
-    if (raw.length > 0) {
-      targets.push(raw);
-    }
-  }
-  return targets;
-}
-
 function tokenizeKeywords(text: string, excludedTags: Set<string>): string[] {
-  const cleaned = stripUrls(text)
+  const cleaned = stripUrls(stripMarkdownCodeSpans(text))
     .replace(/\[\[|\]\]/g, ' ')
     .replace(/`/g, ' ');
   const matches = cleaned.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -418,11 +391,9 @@ export function extractLocalGraph(
 
   for (const note of activeNotes) {
     const sourceNodeId = `note:${note.id}`;
-    const proseWithoutCode = stripMarkdownCodeSpans(note.content);
-    const proseWithoutCodeAndUrls = stripUrls(proseWithoutCode);
 
     // 1. Explicit [[wikilinks]] between active notes
-    for (const rawTarget of extractWikilinkTargets(proseWithoutCode)) {
+    for (const rawTarget of extractWikilinkTargets(note.content)) {
       const normalizedTarget = normalizeTitle(rawTarget);
       const matchedIds = noteIdsByTitle.get(normalizedTarget);
       if (matchedIds) {
@@ -435,7 +406,7 @@ export function extractLocalGraph(
     }
 
     // 2. #tags (note.tags + inline #tags)
-    const combinedTags = [...note.tags, ...extractInlineTags(proseWithoutCodeAndUrls)];
+    const combinedTags = [...note.tags, ...extractInlineTags(note.content)];
     for (const rawTag of combinedTags) {
       const normalizedTag = rawTag.trim().replace(/^#+/, '').toLowerCase();
       if (!normalizedTag) {

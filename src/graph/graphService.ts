@@ -2,6 +2,7 @@ import { getCustomGeminiKey, type MeshNoteDB } from '../db/database';
 import type {
   GraphCacheRecord,
   GraphEdge,
+  GraphFallbackReason,
   GraphNode,
   NoteRecord,
 } from '../types/index';
@@ -39,6 +40,47 @@ function bytesToHex(bytes: Uint8Array): string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function resolveFallbackReasonFromPayload(
+  payload: unknown
+): GraphFallbackReason | null {
+  if (!isPlainObject(payload) || typeof payload.reason !== 'string') {
+    return null;
+  }
+  switch (payload.reason) {
+    case 'NO_API_KEY':
+      return 'NO_API_KEY';
+    case 'RATE_LIMITED':
+      return 'RATE_LIMITED';
+    case 'INVALID_GEMINI_RESPONSE':
+    case 'INVALID_RESPONSE':
+      return 'INVALID_RESPONSE';
+    case 'OFFLINE':
+      return 'OFFLINE';
+    case 'GEMINI_ERROR':
+    case 'GEMINI_FETCH_FAILED':
+      return 'GEMINI_ERROR';
+    default:
+      return null;
+  }
+}
+
+function resolveFallbackReasonFromErrorResponse(
+  status: number,
+  payload: unknown
+): GraphFallbackReason {
+  const payloadReason = resolveFallbackReasonFromPayload(payload);
+  if (payloadReason) {
+    return payloadReason;
+  }
+  if (status === 503) {
+    return 'NO_API_KEY';
+  }
+  if (status === 429) {
+    return 'RATE_LIMITED';
+  }
+  return 'GEMINI_ERROR';
 }
 
 function isValidGeminiApiGraphPayload(
@@ -194,6 +236,7 @@ export async function analyzeWorkspaceGraph(
       nodes: [],
       edges: [],
       sourceMode: 'local-fallback',
+      fallbackReason: null,
       analyzedAt: Date.now(),
       fingerprint,
     };
@@ -211,6 +254,7 @@ export async function analyzeWorkspaceGraph(
   let nodes: GraphNode[] | null = null;
   let edges: GraphEdge[] | null = null;
   let sourceMode: GraphCacheRecord['sourceMode'] = 'local-fallback';
+  let fallbackReason: GraphFallbackReason | null = null;
 
   try {
     const response = await fetchFn('/api/analyze-graph', {
@@ -228,16 +272,45 @@ export async function analyzeWorkspaceGraph(
     });
 
     if (response.ok) {
-      const payload: unknown = await response.json();
-      if (isValidGeminiApiGraphPayload(payload)) {
-        const mapped = mapGeminiResponseToGraph(activeNotes, payload);
-        nodes = mapped.nodes;
-        edges = mapped.edges;
-        sourceMode = 'gemini';
+      let payload: unknown;
+      let parsedJsonOk = true;
+      try {
+        payload = await response.json();
+      } catch {
+        parsedJsonOk = false;
+        fallbackReason = 'INVALID_RESPONSE';
       }
+
+      if (parsedJsonOk) {
+        if (isValidGeminiApiGraphPayload(payload)) {
+          const mapped = mapGeminiResponseToGraph(activeNotes, payload);
+          nodes = mapped.nodes;
+          edges = mapped.edges;
+          sourceMode = 'gemini';
+          fallbackReason = null;
+        } else {
+          fallbackReason =
+            resolveFallbackReasonFromPayload(payload) ?? 'INVALID_RESPONSE';
+        }
+      }
+    } else {
+      let errorPayload: unknown = null;
+      try {
+        errorPayload = await response.json();
+      } catch {
+        errorPayload = null;
+      }
+      fallbackReason = resolveFallbackReasonFromErrorResponse(
+        response.status,
+        errorPayload
+      );
     }
   } catch {
-    // Seamless fallback to local extractor below
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      fallbackReason = 'OFFLINE';
+    } else {
+      fallbackReason = 'GEMINI_ERROR';
+    }
   }
 
   if (nodes === null || edges === null) {
@@ -245,6 +318,7 @@ export async function analyzeWorkspaceGraph(
     nodes = localGraph.nodes;
     edges = localGraph.edges;
     sourceMode = 'local-fallback';
+    fallbackReason = fallbackReason ?? 'GEMINI_ERROR';
   }
 
   const record: GraphCacheRecord = {
@@ -252,6 +326,7 @@ export async function analyzeWorkspaceGraph(
     nodes,
     edges,
     sourceMode,
+    fallbackReason: sourceMode === 'gemini' ? null : fallbackReason,
     analyzedAt: Date.now(),
     fingerprint,
   };

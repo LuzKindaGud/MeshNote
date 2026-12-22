@@ -123,6 +123,7 @@ describe('graphService & analyze-graph API handler', () => {
 
     expect(result.id).toBe('workspace');
     expect(result.sourceMode).toBe('gemini');
+    expect(result.fallbackReason).toBeNull();
     expect(result.fingerprint).toBe(expectedFingerprint);
     expect(result.nodes.filter((n) => n.type === 'note')).toHaveLength(2);
     expect(result.nodes.filter((n) => n.type === 'concept')).toHaveLength(2);
@@ -327,8 +328,130 @@ describe('graphService & analyze-graph API handler', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.id).toBe('workspace');
     expect(result.sourceMode).toBe('local-fallback');
+    expect(result.fallbackReason).toBeNull();
     expect(result.nodes).toEqual([]);
     expect(result.edges).toEqual([]);
     expect(result.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('maps_fallback_reasons_accurately_for_all_failure_modes', async () => {
+    const database = await createTestDb();
+    await createNote(
+      {
+        title: 'Ghi chú A',
+        content: 'Nội dung kiểm thử #meshnote',
+        tags: ['meshnote'],
+      },
+      database
+    );
+
+    const scenarios: Array<{
+      name: string;
+      onLine?: boolean;
+      makeFetch: () => Promise<Response>;
+      expectedReason:
+        | 'NO_API_KEY'
+        | 'RATE_LIMITED'
+        | 'INVALID_RESPONSE'
+        | 'OFFLINE'
+        | 'GEMINI_ERROR';
+    }> = [
+      {
+        name: 'HTTP 503 NO_API_KEY',
+        makeFetch: async () =>
+          new Response(JSON.stringify({ fallback: true, reason: 'NO_API_KEY' }), {
+            status: 503,
+          }),
+        expectedReason: 'NO_API_KEY',
+      },
+      {
+        name: 'HTTP 503 without JSON body',
+        makeFetch: async () => new Response('Service Unavailable', { status: 503 }),
+        expectedReason: 'NO_API_KEY',
+      },
+      {
+        name: 'HTTP 429 RATE_LIMITED',
+        makeFetch: async () =>
+          new Response(JSON.stringify({ fallback: true, reason: 'RATE_LIMITED' }), {
+            status: 429,
+          }),
+        expectedReason: 'RATE_LIMITED',
+      },
+      {
+        name: 'HTTP 502 INVALID_GEMINI_RESPONSE',
+        makeFetch: async () =>
+          new Response(
+            JSON.stringify({ fallback: true, reason: 'INVALID_GEMINI_RESPONSE' }),
+            { status: 502 }
+          ),
+        expectedReason: 'INVALID_RESPONSE',
+      },
+      {
+        name: 'HTTP 200 malformed JSON',
+        makeFetch: async () => new Response('{bad-json', { status: 200 }),
+        expectedReason: 'INVALID_RESPONSE',
+      },
+      {
+        name: 'HTTP 200 invalid schema',
+        makeFetch: async () =>
+          new Response(JSON.stringify({ unexpected: true }), { status: 200 }),
+        expectedReason: 'INVALID_RESPONSE',
+      },
+      {
+        name: 'Network error while offline',
+        onLine: false,
+        makeFetch: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+        expectedReason: 'OFFLINE',
+      },
+      {
+        name: 'Network error while online',
+        onLine: true,
+        makeFetch: async () => {
+          throw new TypeError('Failed to fetch');
+        },
+        expectedReason: 'GEMINI_ERROR',
+      },
+      {
+        name: 'HTTP 502 GEMINI_ERROR',
+        makeFetch: async () =>
+          new Response(JSON.stringify({ fallback: true, reason: 'GEMINI_ERROR' }), {
+            status: 502,
+          }),
+        expectedReason: 'GEMINI_ERROR',
+      },
+    ];
+
+    const originalOnLineDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      'onLine'
+    );
+
+    try {
+      for (const scenario of scenarios) {
+        if (scenario.onLine !== undefined) {
+          Object.defineProperty(navigator, 'onLine', {
+            configurable: true,
+            get: () => scenario.onLine,
+          });
+        } else if (originalOnLineDescriptor) {
+          Object.defineProperty(navigator, 'onLine', originalOnLineDescriptor);
+        }
+
+        const result = await analyzeWorkspaceGraph(database, {
+          fetchImpl: vi.fn<typeof fetch>(scenario.makeFetch),
+        });
+
+        expect(result.sourceMode, scenario.name).toBe('local-fallback');
+        expect(result.fallbackReason, scenario.name).toBe(
+          scenario.expectedReason
+        );
+      }
+    } finally {
+      if (originalOnLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', originalOnLineDescriptor);
+      }
+    }
   });
 });
