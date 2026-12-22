@@ -12,6 +12,9 @@ create index if not exists idx_sync_mailbox_room_created
 
 alter table public.sync_mailbox enable row level security;
 
+grant usage on schema public to anon;
+grant select, insert, delete on public.sync_mailbox to anon;
+
 create policy "Allow anon select mailbox" on public.sync_mailbox
   for select to anon using (char_length(room_hash) = 64);
 

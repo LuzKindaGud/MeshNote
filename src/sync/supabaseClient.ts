@@ -12,7 +12,13 @@ export function getSupabaseClient(): SupabaseClient | null {
   const rawUrl = import.meta.env.VITE_SUPABASE_URL;
   const rawAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-  const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  const url =
+    typeof rawUrl === 'string'
+      ? rawUrl
+          .trim()
+          .replace(/\/rest\/v1\/?$/i, '')
+          .replace(/\/+$/, '')
+      : '';
   const anonKey = typeof rawAnonKey === 'string' ? rawAnonKey.trim() : '';
 
   if (!url || !anonKey) {
