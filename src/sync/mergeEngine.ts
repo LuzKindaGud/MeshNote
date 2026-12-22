@@ -78,7 +78,10 @@ function toNoteSnapshot(note: NoteRecord | NoteSnapshot): NoteSnapshot {
   };
 }
 
-function buildSyncedNoteFromSnapshot(remote: NoteSnapshot): NoteRecord {
+function buildSyncedNoteFromSnapshot(
+  remote: NoteSnapshot,
+  purgedLocally = false
+): NoteRecord {
   return {
     id: remote.id,
     folderId: remote.folderId,
@@ -94,6 +97,7 @@ function buildSyncedNoteFromSnapshot(remote: NoteSnapshot): NoteRecord {
     updatedBy: remote.updatedBy,
     deletedAt: remote.deletedAt,
     syncStatus: 'synced',
+    purgedLocally,
   };
 }
 
@@ -200,7 +204,7 @@ export async function mergeIncomingRecords(
 
         // Branch 1: New remote note
         if (!local) {
-          await database.notes.put(buildSyncedNoteFromSnapshot(remote));
+          await database.notes.put(buildSyncedNoteFromSnapshot(remote, false));
           appliedNoteIds.add(remote.id);
           syncedHashes[remote.id] = remote.contentHash;
           continue;
@@ -220,6 +224,8 @@ export async function mergeIncomingRecords(
             baseHash: local.contentHash,
             ancestorHashes: mergedAncestors,
             syncStatus: 'synced',
+            purgedLocally:
+              remote.deletedAt === null ? false : Boolean(local.purgedLocally),
           });
           await database.conflicts.where('noteId').equals(remote.id).delete();
           appliedNoteIds.add(remote.id);
@@ -233,7 +239,11 @@ export async function mergeIncomingRecords(
           (local.contentHash === remote.baseHash ||
             remote.ancestorHashes.includes(local.contentHash))
         ) {
-          await database.notes.put(buildSyncedNoteFromSnapshot(remote));
+          const nextPurgedLocally =
+            remote.deletedAt === null ? false : Boolean(local.purgedLocally);
+          await database.notes.put(
+            buildSyncedNoteFromSnapshot(remote, nextPurgedLocally)
+          );
           appliedNoteIds.add(remote.id);
           syncedHashes[remote.id] = remote.contentHash;
           continue;
@@ -371,7 +381,14 @@ export async function resolveConflict(
           syncStatus: 'pending',
         });
       } else if (resolution === 'keep-remote') {
-        await database.notes.put(buildSyncedNoteFromSnapshot(remote));
+        await database.notes.put(
+          buildSyncedNoteFromSnapshot(
+            remote,
+            remote.deletedAt === null
+              ? false
+              : Boolean(localSource.purgedLocally)
+          )
+        );
       } else {
         await database.notes.put({
           id: crypto.randomUUID(),
@@ -388,9 +405,20 @@ export async function resolveConflict(
           updatedBy: deviceId,
           deletedAt: localSource.deletedAt,
           syncStatus: 'pending',
+          purgedLocally:
+            localSource.deletedAt === null
+              ? false
+              : Boolean(localSource.purgedLocally),
         });
 
-        await database.notes.put(buildSyncedNoteFromSnapshot(remote));
+        await database.notes.put(
+          buildSyncedNoteFromSnapshot(
+            remote,
+            remote.deletedAt === null
+              ? false
+              : Boolean(localSource.purgedLocally)
+          )
+        );
       }
 
       await database.conflicts.delete(conflictId);
